@@ -200,7 +200,7 @@ export class App {
     fileInput?.addEventListener('change', async (e) => {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (!file) return;
-      
+
       try {
         const slice = file.slice(0, 1024 * 1024);
         const buffer = await slice.arrayBuffer();
@@ -324,7 +324,7 @@ export class App {
       // Toggle waline
       walineSection.querySelector('.waline-header')?.addEventListener('click', (e) => {
         walineSection.classList.toggle('waline-section--collapsed');
-        
+
         if (!walineSection.classList.contains('waline-section--collapsed')) {
           setTimeout(() => {
             walineSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -341,7 +341,7 @@ export class App {
             try {
               initWaline({
                 el: '#waline',
-                serverURL: AppConfig.walineServerURL, 
+                serverURL: AppConfig.walineServerURL,
                 dark: true,
                 search: false,
                 imageUploader: false,
@@ -356,7 +356,7 @@ export class App {
             }
           }
         }, { rootMargin: '200px' }); // Trigger when within 200px of viewport
-        
+
         observer.observe(walineEl);
       }
     }
@@ -378,18 +378,18 @@ export class App {
   private _bindResizer(resizer: HTMLElement, target: HTMLElement) {
     let startY = 0;
     let startHeight = 0;
-    
+
     const onMouseMove = (e: MouseEvent) => {
       const dy = e.clientY - startY;
       target.style.height = `${Math.max(50, startHeight + dy)}px`;
     };
-    
+
     const onMouseUp = () => {
       document.removeEventListener('mousemove', onMouseMove);
       document.removeEventListener('mouseup', onMouseUp);
       resizer.classList.remove('active');
     };
-    
+
     resizer.addEventListener('mousedown', (e: MouseEvent) => {
       e.preventDefault();
       startY = e.clientY;
@@ -409,7 +409,7 @@ export class App {
       contents.forEach(p => {
         p.setAttribute('data-processed', 'true');
         // Replace TMX_v2 code with play button and truncated snippet
-        p.innerHTML = p.innerHTML.replace(/TMX_v2(?:\|[0-9a-zA-Z\.,\-]+)+/g, (match) => {
+        p.innerHTML = p.innerHTML.replace(/TMX_v3(?:\|[0-9a-zA-Z\.,\-]+)+/g, (match) => {
           const snippet = match.substring(0, 15) + '...';
           return `<div style="display:inline-flex; align-items:center; gap:8px; margin:4px 0;">
             <code style="font-size:11px; color:var(--text-secondary); background:rgba(255,255,255,0.05); padding:3px 6px; border-radius:4px; font-family:var(--font-mono);">${snippet}</code>
@@ -500,7 +500,7 @@ export class App {
       </div>
     `;
     parent.appendChild(section);
-    
+
     // Toggle showcase
     section.querySelector('.showcase-header')?.addEventListener('click', (e) => {
       // Don't toggle if clicking inside player or action buttons
@@ -586,7 +586,7 @@ export class App {
       const res = await fetch('pm/index.json');
       if (!res.ok) throw new Error('Failed to fetch index');
       const data = await res.json();
-      
+
       if (!data.folders || data.folders.length === 0) {
         section.style.display = 'none';
         return;
@@ -604,7 +604,7 @@ export class App {
           this._audioPlayer.pause();
           return;
         }
-        
+
         if (appStore.isPlaying) {
           playbackController.stop();
         }
@@ -624,14 +624,14 @@ export class App {
           const item = document.createElement('div');
           item.className = 'showcase-item';
           item.innerHTML = `<button class="btn-play-audio btn-play-music" data-src="${song.path}">▶</button> <span class="item-name">${song.name}</span>`;
-          
+
           const btn = item.querySelector('.btn-play-audio') as HTMLElement;
           if (btn) {
             btn.addEventListener('click', () => playAudio(song.path, btn));
           }
           musicList.appendChild(item);
         }
-        
+
         // Restore playing UI state if the currently playing song is in this list
         if (this._currentPlayingSrc && !this._audioPlayer.paused) {
           const currentBtn = Array.from(musicList.querySelectorAll('.btn-play-audio')).find(b => b.getAttribute('data-src') === this._currentPlayingSrc) as HTMLElement;
@@ -654,17 +654,17 @@ export class App {
         if (folder.sample) {
           btnHtml = `<button class="btn-play-audio btn-play-sample" data-src="${folder.sample}">▶</button>`;
         }
-        
+
         const folderDisplayName = folder.name === 'common' ? 'Common (其他)' : folder.name;
         item.innerHTML = `${btnHtml} <span class="item-name" style="flex:1; cursor:pointer;">${folderDisplayName}</span>`;
-        
+
         const btn = item.querySelector('.btn-play-audio') as HTMLElement;
         if (btn) {
           btn.addEventListener('click', (e) => {
             playAudio(folder.sample, btn);
           });
         }
-        
+
         item.addEventListener('click', () => {
           section.querySelectorAll('.folder-item').forEach(el => el.classList.remove('active'));
           item.classList.add('active');
@@ -696,7 +696,7 @@ export class App {
   private _updatePlayingUI(src: string | null, btn: HTMLElement | null) {
     this._currentPlayingSrc = src;
     this._currentPlayingBtn = btn;
-    
+
     // Reset all buttons in showcase
     const allBtns = this.root.querySelectorAll('.btn-play-audio');
     allBtns.forEach(b => {
@@ -708,11 +708,11 @@ export class App {
       btn.textContent = '⏸';
       btn.classList.add('playing');
     }
-    
+
     if (this._audioPlayer.paused && (!src || this._audioPlayer.currentTime === 0)) {
       const playerContainer = this.root.querySelector('.showcase-player') as HTMLElement;
       if (playerContainer) {
-          playerContainer.style.display = 'none';
+        playerContainer.style.display = 'none';
       }
     }
   }
@@ -729,10 +729,10 @@ export class App {
     if (codecTitle) codecTitle.textContent = t('app.codecTitle');
     const codecToggle = this.root.querySelector('#btn-toggle-codec') as HTMLElement;
     if (codecToggle) codecToggle.title = t('app.toggleTitle');
-    
+
     const resetBtn = this.root.querySelector('#btn-reset-codec');
     if (resetBtn) {
-        resetBtn.textContent = t('app.codecReset');
+      resetBtn.textContent = t('app.codecReset');
     }
 
     const copyCodec = this.root.querySelector('#btn-copy-codec') as HTMLElement;
@@ -771,7 +771,7 @@ export class App {
 
     const walineTitle = this.root.querySelector('.waline-title');
     if (walineTitle) walineTitle.textContent = t('app.walineTitle');
-    
+
 
 
     // Reload description
