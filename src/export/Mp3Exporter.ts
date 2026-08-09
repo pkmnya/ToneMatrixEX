@@ -62,20 +62,25 @@ export class Mp3Exporter {
     onProgress?: ProgressCallback,
   ): Promise<void> {
     const total = compartments.length;
-    const allBuffers: AudioBuffer[] = [];
+    const renderResults: { buf: AudioBuffer, loopSamples: number }[] = [];
 
     for (let i = 0; i < total; i++) {
       const comp = compartments[i];
       onProgress?.({ compartmentIndex: i, total, phase: 'rendering' });
 
       const buf = await this._renderCompartment(comp);
-      allBuffers.push(buf);
+      
+      const stepSeconds = 60 / (comp.config.bpm * 4);
+      const loopSeconds = comp.config.width * stepSeconds;
+      const loopSamples = Math.round(loopSeconds * SAMPLE_RATE);
+      
+      renderResults.push({ buf, loopSamples });
     }
 
     onProgress?.({ compartmentIndex: total - 1, total, phase: 'encoding' });
 
     const stateCode = ProjectSerializer.serialize(compartments);
-    const mp3Blob = await this._encodeToMp3(allBuffers, stateCode);
+    const mp3Blob = await this._encodeToMp3(renderResults, stateCode);
 
     onProgress?.({ compartmentIndex: total - 1, total, phase: 'done' });
 
@@ -127,22 +132,34 @@ export class Mp3Exporter {
     return buffer as unknown as AudioBuffer;
   }
 
-  private static async _encodeToMp3(buffers: AudioBuffer[], stateCode?: string): Promise<Blob> {
+  private static async _encodeToMp3(renderResults: { buf: AudioBuffer, loopSamples: number }[], stateCode?: string): Promise<Blob> {
     // Calculate total sample count
-    const totalSamples = buffers.reduce((s, b) => s + b.length, 0);
+    let totalSamples = 0;
+    for (let i = 0; i < renderResults.length; i++) {
+      if (i === renderResults.length - 1) {
+        totalSamples += renderResults[i].buf.length;
+      } else {
+        totalSamples += renderResults[i].loopSamples;
+      }
+    }
 
-    // Merge all buffers
+    // Merge all buffers with overlapping (mixing)
     const mergedL = new Float32Array(totalSamples);
     const mergedR = new Float32Array(totalSamples);
+    
     let offset = 0;
-    for (const buf of buffers) {
-      mergedL.set(buf.getChannelData(0), offset);
-      if (buf.numberOfChannels > 1) {
-        mergedR.set(buf.getChannelData(1), offset);
-      } else {
-        mergedR.set(buf.getChannelData(0), offset);
+    for (const { buf, loopSamples } of renderResults) {
+      const l = buf.getChannelData(0);
+      const r = buf.numberOfChannels > 1 ? buf.getChannelData(1) : l;
+      
+      for (let j = 0; j < buf.length; j++) {
+        if (offset + j < totalSamples) {
+          mergedL[offset + j] += l[j];
+          mergedR[offset + j] += r[j];
+        }
       }
-      offset += buf.length;
+      
+      offset += loopSamples;
     }
 
     // Float32 → Int16
