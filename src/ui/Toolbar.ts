@@ -65,7 +65,7 @@ export class Toolbar {
     const logo = document.createElement('div');
     logo.className = 'toolbar-logo';
     logo.innerHTML = `
-      <span class="logo-icon">◈</span>
+      <img src="${import.meta.env.BASE_URL}favicon.svg" alt="logo" class="logo-icon" style="width: 24px; height: 24px;">
       <span class="logo-text">ToneMatrix<span class="logo-ex">EX</span></span>
     `;
 

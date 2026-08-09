@@ -103,7 +103,7 @@ export class GridRenderer {
     const cols = Math.max(1, this.state.config.width);
     
     const isMobile = window.innerWidth <= 768;
-    const availW = (this.canvas.parentElement?.clientWidth || 300) - LABEL_WIDTH;
+    const availW = (this.canvas.clientWidth || 300) - LABEL_WIDTH;
     const byW = Math.floor(availW / cols - GAP);
 
     if (isMobile) {
@@ -113,7 +113,7 @@ export class GridRenderer {
       this.canvas.style.height = `${desiredH}px`;
     } else {
       // On desktop, fit within both available width and fixed height
-      const availH = (this.canvas.parentElement?.clientHeight || 300) - HEADER_HEIGHT;
+      const availH = (this.canvas.clientHeight || 300) - HEADER_HEIGHT;
       const byH = Math.floor(availH / rows - GAP);
       this._cellSize = Math.max(MIN_CELL_SIZE, Math.min(MAX_CELL_SIZE, byW, byH));
       this.canvas.style.height = '100%';

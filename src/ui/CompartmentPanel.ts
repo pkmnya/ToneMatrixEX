@@ -145,6 +145,7 @@ export class CompartmentPanel {
       square: t('types.square'),
       triangle: t('types.triangle'),
       piano: t('types.piano'),
+      musicbox: t('types.musicbox'),
     };
     const waveSelect = this._select('waveType', waveTypeLabels, cfg.waveType, (v) => {
       const newCfg = appStore.getState(id)!.config;

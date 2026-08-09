@@ -13,6 +13,7 @@ export async function initI18n() {
     const res = await fetch(`lang.json?v=${Date.now()}`);
     if (!res.ok) throw new Error('Failed to load lang.json');
     translations = await res.json();
+    window.dispatchEvent(new CustomEvent('i18n-change'));
   } catch (e) {
     console.error('i18n init error:', e);
   }

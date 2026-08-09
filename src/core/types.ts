@@ -3,7 +3,7 @@
 // ============================================================
 
 export type NoteRange = 'pentatonic' | 'diatonic' | 'chromatic';
-export type WaveType = 'sine' | 'sawtooth' | 'square' | 'triangle' | 'piano';
+export type WaveType = 'sine' | 'sawtooth' | 'square' | 'triangle' | 'piano' | 'musicbox';
 export type FxType = 'none' | 'sustain' | 'pingpong' | 'chorus' | 'phaser' | 'tremolo';
 
 /** Rows per note range — direct port from C# NoteRange enum */

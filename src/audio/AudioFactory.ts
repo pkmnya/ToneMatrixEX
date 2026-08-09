@@ -9,7 +9,7 @@ const ADSR_DEFAULTS = {
 };
 
 function _waveTypeToTone(wave: WaveType): string {
-  if (wave === 'piano') return 'sine';
+  if (wave === 'piano' || wave === 'musicbox') return 'sine';
   return wave;
 }
 
@@ -25,7 +25,7 @@ export class AudioFactory {
    * Useful for offline rendering to ensure reverbs and delays are not cut off.
    */
   static calculateTailSeconds(config: CompartmentConfig): number {
-    let tailSeconds = config.waveType === 'piano' ? 2.0 : 0.5; // Base tail for natural release
+    let tailSeconds = config.waveType === 'piano' || config.waveType === 'musicbox' ? 2.0 : 0.5; // Base tail for natural release
 
     if (config.fxType === 'pingpong') {
       tailSeconds += 4.0;
@@ -46,21 +46,29 @@ export class AudioFactory {
     let synthNode: Tone.PolySynth | Tone.Sampler;
 
     const isSustain = config.fxType === 'sustain';
-    const baseRelease = config.waveType === 'piano' ? 2.0 : ADSR_DEFAULTS.release;
+    const baseRelease = config.waveType === 'piano' || config.waveType === 'musicbox' ? 2.0 : ADSR_DEFAULTS.release;
     const sustainRelease = baseRelease + 4.0;
 
-    if (config.waveType === 'piano') {
+    if (config.waveType === 'piano' || config.waveType === 'musicbox') {
+      const folderName = config.waveType === 'piano' ? 'piano' : 'musicbox';
+      const ext = config.waveType === 'piano' ? 'mp3' : 'wav';
       synthNode = new Tone.Sampler({
         urls: {
-          A0: "A0.mp3",
-          A4: "A4.mp3",
-          A5: "A5.mp3",
-          C4: "C4.mp3",
-          C5: "C5.mp3",
-          C6: "C6.mp3",
-          C7: "C7.mp3",
+          C1: `C1.${ext}`,
+          A1: `A1.${ext}`,
+          C2: `C2.${ext}`,
+          A2: `A2.${ext}`,
+          C3: `C3.${ext}`,
+          A3: `A3.${ext}`,
+          A0: `A0.${ext}`,
+          A4: `A4.${ext}`,
+          A5: `A5.${ext}`,
+          C4: `C4.${ext}`,
+          C5: `C5.${ext}`,
+          C6: `C6.${ext}`,
+          C7: `C7.${ext}`,
         },
-        baseUrl: import.meta.env.BASE_URL + "samples/piano/",
+        baseUrl: import.meta.env.BASE_URL + `samples/${folderName}/`,
         release: isSustain ? sustainRelease : 2,
       });
     } else {

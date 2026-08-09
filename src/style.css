@@ -1545,4 +1545,7 @@ button, input, select, .toggle, .comp-btn, .toolbar-btn {
   #btn-load-mp3, #btn-apply-codec {
     flex: 1 1 calc(50% - 8px);
   }
+  .toolbar-logo {
+    display: none; /* Hide the entire logo area on mobile to save space */
+  }
 }

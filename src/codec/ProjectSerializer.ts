@@ -20,7 +20,7 @@ const SEP_OUTER = '|';
 const SEP_INNER = ',';
 
 type NoteRangeCode = '0' | '1' | '2';
-type WaveTypeCode  = '0' | '1' | '2' | '3' | '4';
+type WaveTypeCode  = '0' | '1' | '2' | '3' | '4' | '5';
 
 const NOTE_RANGE_TO_CODE: Record<NoteRange, NoteRangeCode> = {
   pentatonic: '0',
@@ -39,6 +39,7 @@ const WAVE_TYPE_TO_CODE: Record<WaveType, WaveTypeCode> = {
   square:   '2',
   triangle: '3',
   piano:    '4',
+  musicbox: '5',
 };
 const CODE_TO_WAVE_TYPE: Record<string, WaveType> = {
   '0': 'sine',
@@ -46,6 +47,7 @@ const CODE_TO_WAVE_TYPE: Record<string, WaveType> = {
   '2': 'square',
   '3': 'triangle',
   '4': 'piano',
+  '5': 'musicbox',
 };
 
 type FxTypeCode = '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9';

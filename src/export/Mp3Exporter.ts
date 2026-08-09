@@ -103,7 +103,7 @@ export class Mp3Exporter {
       const { synthNode, volNode } = AudioFactory.buildAudioChain(config, true);
       volNode.toDestination();
 
-      if (config.waveType === 'piano') {
+      if (config.waveType === 'piano' || config.waveType === 'musicbox') {
         await Tone.loaded(); // Wait for samples to load before offline rendering starts
       }
 
