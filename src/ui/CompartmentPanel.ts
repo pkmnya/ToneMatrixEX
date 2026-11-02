@@ -8,9 +8,10 @@
 import { appStore } from '../core/AppStore';
 import { audioEngine } from '../audio/AudioEngine';
 import { GridRenderer } from '../renderer/GridRenderer';
-import type { CompartmentConfig, NoteRange, WaveType, FxType } from '../core/types';
+import type { CompartmentConfig, CompartmentState, NoteRange, WaveType, FxType } from '../core/types';
 import { NOTE_RANGE_ROWS } from '../core/types';
 import { t } from '../core/i18n';
+import { PROJECT_LIMITS } from '../core/ProjectLimits';
 
 const MIN_PANEL_WIDTH = 280;
 const SIDEBAR_WIDTH   = 160;
@@ -18,6 +19,7 @@ const HANDLE_WIDTH    = 8;
 
 export class CompartmentPanel {
   readonly el: HTMLElement;
+  readonly ready: Promise<void>;
   private canvas!: HTMLCanvasElement;
   private renderer!: GridRenderer;
   private sidebar!: HTMLElement;
@@ -26,25 +28,37 @@ export class CompartmentPanel {
   private _resizing = false;
   private _resizeStartX = 0;
   private _resizeStartWidth = 0;
+  private _resizeObserver?: ResizeObserver;
+  private _destroyed = false;
+  private _endResize: (() => void) | null = null;
 
-  constructor(compartmentId: string) {
+  constructor(compartmentId: string, initialState = appStore.getState(compartmentId)) {
     this._id = compartmentId;
-    this.el = this._build();
-    this._setupRenderer();
-    this._subscribeStore();
-    this._syncFromStore();
-
-    // Create synth pool for this compartment
-    const state = appStore.getState(compartmentId);
-    if (state) audioEngine.createPool(state.config);
-
+    this.el = document.createElement('div');
     this._updateTexts = this._updateTexts.bind(this);
-    window.addEventListener('i18n-change', this._updateTexts);
+    try {
+      if (!initialState) throw new Error('Compartment state unavailable');
+      this.el = this._build(initialState);
+      this._setupRenderer();
+      this._subscribeStore();
+      this.renderer.setState(initialState);
+      this.el.classList.toggle('comp--inactive', !initialState.config.isActive);
+      audioEngine.createPool(initialState.config);
+      this.ready = audioEngine.whenReady(this._id);
+      window.addEventListener('i18n-change', this._updateTexts);
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
   }
 
   destroy(): void {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    this._endResize?.();
     this._unsubscribe?.();
-    this.renderer.destroy();
+    this._resizeObserver?.disconnect();
+    this.renderer?.destroy();
     audioEngine.disposePool(this._id);
     window.removeEventListener('i18n-change', this._updateTexts);
     this.el.remove();
@@ -56,8 +70,7 @@ export class CompartmentPanel {
 
   // ---- DOM construction ----
 
-  private _build(): HTMLElement {
-    const state = appStore.getState(this._id)!;
+  private _build(state: CompartmentState): HTMLElement {
     const el = document.createElement('div');
     el.className = 'compartment-panel';
     el.dataset['id'] = this._id;
@@ -78,7 +91,7 @@ export class CompartmentPanel {
     this._bindResizeHandle(handle);
 
     // Sidebar
-    this.sidebar = this._buildSidebar();
+    this.sidebar = this._buildSidebar(state);
 
     el.append(canvasWrap, handle, this.sidebar);
     return el;
@@ -86,9 +99,8 @@ export class CompartmentPanel {
 
 
 
-  private _buildSidebar(): HTMLElement {
+  private _buildSidebar(state: CompartmentState): HTMLElement {
     const id = this._id;
-    const state = appStore.getState(id)!;
     const cfg   = state.config;
 
     const sb = document.createElement('div');
@@ -120,7 +132,7 @@ export class CompartmentPanel {
 
     // Columns (width) input
     const widthInput = this._numberInput('cols', 1, 64, cfg.width, (v) => {
-      appStore.updateConfig(id, { width: v });
+      if (!appStore.updateConfig(id, { width: v })) widthInput.value = String(appStore.getState(id)!.config.width);
       this.renderer.markDirty();
     });
     sb.appendChild(this._row(t('panel.columns'), 'panel.columns', widthInput));
@@ -132,8 +144,10 @@ export class CompartmentPanel {
       chromatic: t('types.chromatic'),
     };
     const rangeSelect = this._select('noteRange', noteRangeLabels, cfg.noteRange, (v) => {
-      appStore.updateConfig(id, { noteRange: v as any });
-      audioEngine.createPool(appStore.getState(id)!.config);
+      if (!appStore.updateConfig(id, { noteRange: v as NoteRange })) {
+        rangeSelect.value = appStore.getState(id)!.config.noteRange;
+        return;
+      }
       this.renderer.markDirty();
     });
     sb.appendChild(this._row(t('panel.scale'), 'panel.scale', rangeSelect));
@@ -148,9 +162,7 @@ export class CompartmentPanel {
       musicbox: t('types.musicbox'),
     };
     const waveSelect = this._select('waveType', waveTypeLabels, cfg.waveType, (v) => {
-      const newCfg = appStore.getState(id)!.config;
-      appStore.updateConfig(id, { waveType: v as any });
-      audioEngine.createPool({ ...newCfg, waveType: v as any });
+      void this._replaceAudio({ waveType: v as WaveType });
     });
     sb.appendChild(this._row(t('panel.wave'), 'panel.wave', waveSelect));
 
@@ -164,9 +176,7 @@ export class CompartmentPanel {
       tremolo: t('types.tremolo'),
     };
     const fxSelect = this._select('fxType', fxTypeLabels, cfg.fxType, (v) => {
-      const newCfg = appStore.getState(id)!.config;
-      appStore.updateConfig(id, { fxType: v as any });
-      audioEngine.createPool({ ...newCfg, fxType: v as any });
+      void this._replaceAudio({ fxType: v as FxType });
     });
     sb.appendChild(this._row(t('panel.fx'), 'panel.fx', fxSelect));
 
@@ -192,6 +202,7 @@ export class CompartmentPanel {
     const clearBtn  = this._btn(t('panel.clear'), 'btn-ghost', () => appStore.clearGrid(id));
     const dupBtn    = this._btn(t('panel.duplicate'), 'btn-ghost', () => {
       const newId = appStore.duplicateCompartment(id);
+      if (!newId) return;
       this.el.dispatchEvent(new CustomEvent('compartment:duplicate', {
         detail: { newId, afterId: id }, bubbles: true,
       }));
@@ -233,10 +244,10 @@ export class CompartmentPanel {
     });
 
     // Observe canvas resize
-    const ro = new ResizeObserver(() => {
+    this._resizeObserver = new ResizeObserver(() => {
       this.renderer.resize();
     });
-    ro.observe(this.canvas);
+    this._resizeObserver.observe(this.canvas);
   }
 
   // ---- Store subscription ----
@@ -266,6 +277,7 @@ export class CompartmentPanel {
         const statusEl = this.sidebar.querySelector<HTMLElement>(`[data-status-id="${this._id}"]`);
         if (statusEl) statusEl.textContent = isActive ? t('panel.playing') : '';
       } else if (event.type === 'PLAYBACK_STOPPED') {
+        this.renderer.markDirty();
         this.el.classList.remove('comp--playing');
         const statusEl = this.sidebar.querySelector<HTMLElement>(`[data-status-id="${this._id}"]`);
         if (statusEl) statusEl.textContent = '';
@@ -285,6 +297,41 @@ export class CompartmentPanel {
     if (title) title.textContent = cfg.label;
   }
 
+  private async _replaceAudio(patch: Partial<CompartmentConfig>): Promise<void> {
+    const state = appStore.getState(this._id);
+    if (!state || this._destroyed) return;
+    const controls = this.sidebar.querySelectorAll<HTMLSelectElement>('select[name="waveType"], select[name="fxType"]');
+    controls.forEach(control => { control.disabled = true; });
+    let status = this.sidebar.querySelector<HTMLElement>('.audio-load-status');
+    if (!status) {
+      status = document.createElement('div');
+      status.className = 'audio-load-status';
+      status.setAttribute('role', 'status');
+      this.sidebar.appendChild(status);
+    }
+    status.textContent = t('panel.audioLoading');
+    try {
+      await audioEngine.replacePool({ ...state.config, ...patch });
+      if (this._destroyed || !appStore.getState(this._id)) return;
+      appStore.updateConfig(this._id, patch);
+      audioEngine.setVolume(this._id, appStore.getState(this._id)!.config.volume);
+      status.textContent = '';
+    } catch (error) {
+      if (!this._destroyed) {
+        console.warn('Audio replacement failed; previous sound retained:', error);
+        status.textContent = t('panel.audioLoadFailed');
+      }
+    } finally {
+      if (!this._destroyed) {
+        const config = appStore.getState(this._id)?.config;
+        controls.forEach(control => {
+          control.disabled = false;
+          if (config) control.value = config[control.name as 'waveType' | 'fxType'];
+        });
+      }
+    }
+  }
+
   // ---- Resize handle ----
 
   private _bindResizeHandle(handle: HTMLElement): void {
@@ -294,27 +341,36 @@ export class CompartmentPanel {
     const onMove = (e: PointerEvent) => {
       if (!this._resizing) return;
       const delta = e.clientX - startX;
-      const newW  = Math.max(MIN_PANEL_WIDTH, startWidth + delta);
+      const newW = Math.min(PROJECT_LIMITS.maxPanelWidth, Math.max(MIN_PANEL_WIDTH, startWidth + delta));
       this.el.style.width = `${newW}px`;
       appStore.updateConfig(this._id, { panelWidth: newW });
       this.renderer.resize();
     };
 
-    const onUp = (e: PointerEvent) => {
-      if (!this._resizing) return;
+    let pointerId: number | null = null;
+    const onUp = () => {
       this._resizing = false;
-      handle.releasePointerCapture(e.pointerId);
       document.removeEventListener('pointermove', onMove);
       document.removeEventListener('pointerup',   onUp);
+      document.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('blur', onUp);
+      if (pointerId !== null && handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      pointerId = null;
     };
+    this._endResize = onUp;
+    handle.addEventListener('lostpointercapture', onUp);
 
     handle.addEventListener('pointerdown', (e) => {
+      onUp();
+      pointerId = e.pointerId;
       this._resizing = true;
       startX = e.clientX;
       startWidth = this.el.offsetWidth;
       handle.setPointerCapture(e.pointerId);
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup',   onUp);
+      document.addEventListener('pointercancel', onUp);
+      window.addEventListener('blur', onUp);
       e.preventDefault();
     });
 

@@ -12,6 +12,7 @@ import type {
 import { NOTE_RANGE_ROWS } from './types';
 import { MutableGridModel } from './GridModel';
 import { t } from './i18n';
+import { PROJECT_LIMITS } from './ProjectLimits';
 
 type Unsubscribe = () => void;
 type Handler = (event: AppEvent) => void;
@@ -85,8 +86,19 @@ export class AppStore {
 
   // ---- Compartment CRUD ----
 
+  private _fitsBudget(config: CompartmentConfig, replacingId?: string): boolean {
+    const configs = this._compartments.filter(c => c.config.id !== replacingId).map(c => c.config);
+    configs.push(config);
+    const fits = configs.length <= PROJECT_LIMITS.maxCompartments && configs.every(c =>
+      Object.hasOwn(NOTE_RANGE_ROWS, c.noteRange) && Number.isInteger(c.width) && c.width >= 1 && c.width <= PROJECT_LIMITS.maxColumns
+    ) && configs.reduce((sum, c) => sum + c.width * NOTE_RANGE_ROWS[c.noteRange], 0) <= PROJECT_LIMITS.maxCells;
+    if (!fits) this.emit({ type: 'PROJECT_LIMIT_REACHED' });
+    return fits;
+  }
+
   addCompartment(): string {
     const newConfig = makeDefaultConfig(this._compartments.length);
+    if (!this._fitsBudget(newConfig)) return '';
     this._addCompartmentInternal(newConfig);
     this.emit({ type: 'COMPARTMENT_ADDED', compartmentId: newConfig.id });
     return newConfig.id;
@@ -126,6 +138,7 @@ export class AppStore {
     newConfig.fxType = src.config.fxType;
     newConfig.volume = src.config.volume;
     newConfig.isActive = src.config.isActive;
+    if (!this._fitsBudget(newConfig)) return '';
     this._addCompartmentInternal(newConfig);
     // Copy grid data
     const newState = this.getState(newConfig.id)!;
@@ -136,9 +149,11 @@ export class AppStore {
 
   // ---- Config updates ----
 
-  updateConfig(id: string, changes: Partial<CompartmentConfig>): void {
+  updateConfig(id: string, changes: Partial<CompartmentConfig>): boolean {
     const state = this.getState(id);
-    if (!state) return;
+    if (!state) return false;
+    if ((changes.width !== undefined || changes.noteRange !== undefined) &&
+        !this._fitsBudget({ ...state.config, ...changes }, id)) return false;
 
     const oldRange = state.config.noteRange;
     const oldWidth = state.config.width;
@@ -160,6 +175,7 @@ export class AppStore {
     }
 
     this.emit({ type: 'COMPARTMENT_CONFIG_CHANGED', compartmentId: id, changes });
+    return true;
   }
 
   relabelAll(): void {
@@ -231,8 +247,9 @@ export class AppStore {
   }
 
   setActiveCompartment(id: string | null): void {
+    const fromId = this._activeCompartmentId;
     this._activeCompartmentId = id;
-    if (id) this.emit({ type: 'RELAY_SWITCHED', fromId: null, toId: id });
+    if (id && fromId !== id) this.emit({ type: 'RELAY_SWITCHED', fromId, toId: id });
   }
 
   // ---- Project load/save ----
@@ -244,7 +261,7 @@ export class AppStore {
     this.emit({ type: 'PROJECT_LOADED' });
   }
 
-  resetToDefault(): void {
+  createDefaultProject(): CompartmentState[] {
     const config = makeDefaultConfig(0);
     const rows = NOTE_RANGE_ROWS[config.noteRange];
     const defaultState: CompartmentState = {
@@ -252,7 +269,11 @@ export class AppStore {
       grid: makeDefaultGrid(config.width, rows),
       currentColumn: -1,
     };
-    this.loadProject([defaultState]);
+    return [defaultState];
+  }
+
+  resetToDefault(): void {
+    this.loadProject(this.createDefaultProject());
   }
 }
 

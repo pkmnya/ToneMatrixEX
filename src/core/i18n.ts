@@ -1,24 +1,30 @@
+import bundledText from 'virtual:tmx-translations';
+import { assetUrl } from './assets';
+
 export type Lang = 'zh' | 'en';
 
 let currentLang: Lang = 'zh';
-let translations: Record<string, any> = {};
+const bundled: Record<string, any> = JSON.parse(bundledText);
+let translations: Record<string, any> = bundled;
 
 export async function initI18n() {
-  const stored = localStorage.getItem('tmx_lang');
+  let stored: string | null = null;
+  try { stored = localStorage.getItem('tmx_lang'); } catch { /* preference storage is optional */ }
   const browserLang = navigator.language.toLowerCase().startsWith('zh') ? 'zh' : 'en';
-  currentLang = (stored as Lang) || browserLang;
+  currentLang = stored === 'zh' || stored === 'en' ? stored : browserLang;
 
   try {
-    // Adding cache-buster to prevent users from seeing outdated keys after updates
-    const res = await fetch(`lang.json?v=${Date.now()}`);
+    const res = await fetch(assetUrl('lang.json'), { cache: 'no-cache' });
     if (!res.ok) throw new Error('Failed to load lang.json');
-    translations = await res.json();
-    window.dispatchEvent(new CustomEvent('i18n-change'));
+    const loaded = await res.json();
+    if (!loaded || typeof loaded.zh !== 'object' || typeof loaded.en !== 'object') throw new Error('Invalid language data');
+    translations = loaded;
   } catch (e) {
-    console.error('i18n init error:', e);
+    translations = bundled;
+    console.warn('Language fetch unavailable; using bundled translations:', e);
   }
+  window.dispatchEvent(new CustomEvent('i18n-change'));
 }
-
 export function t(keyPath: string): string {
   const keys = keyPath.split('.');
   let current = translations[currentLang];
@@ -36,6 +42,6 @@ export function getLang(): Lang {
 export function setLang(lang: Lang) {
   if (currentLang === lang) return;
   currentLang = lang;
-  localStorage.setItem('tmx_lang', lang);
+  try { localStorage.setItem('tmx_lang', lang); } catch { /* keep in-memory preference */ }
   window.dispatchEvent(new CustomEvent('i18n-change'));
 }

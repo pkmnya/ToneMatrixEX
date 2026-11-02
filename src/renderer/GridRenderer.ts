@@ -52,48 +52,51 @@ export class GridRenderer {
   private _cellSize = CELL_SIZE;
   private _raf: number | null = null;
   private _dirty = true;
+  private _destroyed = false;
+  private _geometry = '';
 
   constructor(canvas: HTMLCanvasElement, events: GridRendererEvents) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d')!;
+    if (!this.ctx) throw new Error('Canvas 2D context unavailable');
     this.events = events;
 
     this._bindMouse();
-    this._startLoop();
+    this.markDirty();
   }
 
   // ---- Public API ----
 
   setState(state: CompartmentState): void {
     this.state = state;
-    this._recalcCellSize();
-    this._dirty = true;
+    const geometry = `${state.config.width}:${state.grid[0]?.length}:${state.config.noteRange}`;
+    if (geometry !== this._geometry) { this._geometry = geometry; this._recalcCellSize(); }
+    this.markDirty();
   }
 
-  markDirty(): void { this._dirty = true; }
+  markDirty(): void {
+    if (this._destroyed) return;
+    this._dirty = true;
+    if (this._raf !== null) return;
+    this._raf = requestAnimationFrame(() => {
+      this._raf = null;
+      if (!this._destroyed && this._dirty) { this._dirty = false; this._draw(); }
+    });
+  }
 
   resize(): void {
     this._recalcCellSize();
-    this._dirty = true;
+    this.markDirty();
   }
 
   destroy(): void {
+    this._destroyed = true;
     if (this._raf !== null) cancelAnimationFrame(this._raf);
+    this._raf = null;
     this._unbindMouse();
   }
 
   // ---- Rendering loop ----
-
-  private _startLoop(): void {
-    const loop = () => {
-      if (this._dirty) {
-        this._draw();
-        this._dirty = false;
-      }
-      this._raf = requestAnimationFrame(loop);
-    };
-    this._raf = requestAnimationFrame(loop);
-  }
 
   private _recalcCellSize(): void {
     if (!this.state) return;
@@ -127,6 +130,7 @@ export class GridRenderer {
     const dpr = window.devicePixelRatio || 1;
     const cssW = canvas.clientWidth;
     const cssH = canvas.clientHeight;
+    if (cssW === 0 || cssH === 0) return;
 
     const targetW = Math.floor(cssW * dpr);
     const targetH = Math.floor(cssH * dpr);
@@ -305,7 +309,7 @@ export class GridRenderer {
     this.lastPaintedCell = cell;
     this.events.onCellToggled(col, row, !cur);
     if (!cur) this.events.onTestNote(row);
-    this._dirty = true;
+    this.markDirty();
   }
 
   private _onPointerMove(e: PointerEvent): void {
@@ -321,12 +325,12 @@ export class GridRenderer {
     if (cur !== targetValue) {
       this.events.onCellToggled(col, row, targetValue);
       if (targetValue) this.events.onTestNote(row);
-      this._dirty = true;
+      this.markDirty();
     }
   }
 
   private _onPointerUp(e: PointerEvent): void {
-    this.canvas.releasePointerCapture(e.pointerId);
+    if (this.canvas.hasPointerCapture(e.pointerId)) this.canvas.releasePointerCapture(e.pointerId);
     this.paintMode = null;
     this.lastPaintedCell = null;
   }

@@ -5,14 +5,16 @@
 
 import { appStore } from '../core/AppStore';
 import { playbackController } from '../core/PlaybackController';
-import { ProjectSerializer } from '../codec/ProjectSerializer';
-import { Mp3Exporter } from '../export/Mp3Exporter';
-import { t, getLang, setLang } from '../core/i18n';
+import { ExportError } from '../export/ExportError';
+import { t, setLang } from '../core/i18n';
 
 export class Toolbar {
   readonly el: HTMLElement;
   private _playBtn!: HTMLButtonElement;
   private _exportBtn!: HTMLButtonElement;
+  private _cancelExportBtn!: HTMLButtonElement;
+  private _exportController: AbortController | null = null;
+  private _destroyed = false;
   private _progressEl!: HTMLElement;
   private _unsubscribe: (() => void) | null = null;
 
@@ -48,9 +50,12 @@ export class Toolbar {
     if (this._exportBtn && !this._exportBtn.disabled) {
       this._exportBtn.textContent = t('toolbar.exportMp3');
     }
+    if (this._cancelExportBtn) this._cancelExportBtn.textContent = t(this._exportController?.signal.aborted ? 'toolbar.cancelling' : 'toolbar.cancelExport');
   }
 
   destroy(): void {
+    this._destroyed = true;
+    this._exportController?.abort();
     this._unsubscribe?.();
     window.removeEventListener('i18n-change', this._updateTexts);
     this.el.remove();
@@ -128,18 +133,28 @@ export class Toolbar {
     // Export MP3
     this._exportBtn = this._btn(t('toolbar.exportMp3'), 'btn-accent', async () => {
       if (this._exportBtn.disabled) return;
+      const controller = new AbortController();
+      this._exportController = controller;
+      this._cancelExportBtn.hidden = false;
+      this._cancelExportBtn.disabled = false;
+      this._cancelExportBtn.textContent = t('toolbar.cancelExport');
       this._exportBtn.disabled = true;
       this._exportBtn.textContent = t('toolbar.exporting');
       try {
+        const { Mp3Exporter } = await import('../export/Mp3Exporter');
         await Mp3Exporter.exportAll(appStore.getAll(), (p) => {
+          if (this._destroyed || controller.signal.aborted) return;
           this._progressEl.textContent =
             p.phase === 'rendering' ? `${t('toolbar.rendering')} ${p.compartmentIndex + 1}/${p.total}…` :
-            p.phase === 'encoding'  ? t('toolbar.encoding') : '';
-        });
+            p.phase === 'encoding'  ? `${t('toolbar.encoding')} ${Math.round((p.ratio ?? 0) * 100)}%` : '';
+        }, controller.signal);
         this._showToast(t('toolbar.exportSuccess'));
       } catch (e) {
-        this._showToast(t('toolbar.exportFailed') + (e as Error).message);
+        if ((e as Error).name === 'AbortError') this._showToast(t('toolbar.exportCancelled'));
+        else this._showToast(t('toolbar.exportFailed') + (e instanceof ExportError ? t(`toolbar.exportError_${e.code}`) : (e as Error).message));
       } finally {
+        this._exportController = null;
+        this._cancelExportBtn.hidden = true;
         this._exportBtn.disabled = false;
         this._exportBtn.textContent = t('toolbar.exportMp3');
         this._progressEl.textContent = '';
@@ -147,10 +162,19 @@ export class Toolbar {
     });
     this._exportBtn.id = 'btn-export-mp3';
 
+    this._cancelExportBtn = this._btn(t('toolbar.cancelExport'), 'btn-ghost', () => {
+      this._exportController?.abort();
+      this._cancelExportBtn.disabled = true;
+      this._cancelExportBtn.textContent = t('toolbar.cancelling');
+      this._progressEl.textContent = t('toolbar.cancelling');
+    });
+    this._cancelExportBtn.id = 'btn-cancel-export';
+    this._cancelExportBtn.hidden = true;
+
     this._progressEl = document.createElement('span');
     this._progressEl.className = 'export-progress';
 
-    right.append(langToggle, this._exportBtn, this._progressEl);
+    right.append(langToggle, this._exportBtn, this._cancelExportBtn, this._progressEl);
 
     el.append(logo, center, right);
     return el;
@@ -177,6 +201,7 @@ export class Toolbar {
   }
 
   private _showToast(msg: string): void {
+    if (this._destroyed) return;
     const toast = document.createElement('div');
     toast.className = 'toast';
     toast.textContent = msg;

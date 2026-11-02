@@ -15,10 +15,14 @@ import { Toolbar } from './Toolbar';
 import { CompartmentPanel } from './CompartmentPanel';
 import { SpectrumVisualizer } from '../renderer/SpectrumVisualizer';
 
-import { init as initWaline } from '@waline/client';
-import { Mp3Exporter } from '../export/Mp3Exporter';
+import { ProjectId3 } from '../export/ProjectId3';
+import { EXPORT_LIMITS } from '../export/ExportLimits';
 import * as Tone from 'tone';
 import { AppConfig } from '../main_config';
+import { PROJECT_LIMITS } from '../core/ProjectLimits';
+import { FilePickerGuard } from './FilePickerGuard';
+import { assetUrl } from '../core/assets';
+import { enhanceProjectCodes, parseShowcaseIndex, showcaseAudioUrl } from './ContentSafety';
 
 export class App {
   private toolbar: Toolbar;
@@ -31,6 +35,16 @@ export class App {
   private _currentPlayingBtn: HTMLElement | null = null;
   private _isInitialLoad = true;
   private _hasShownNewCompHint = false;
+  private _loadingProject = false;
+  private _destroyed = false;
+  private _lifetime = new AbortController();
+  private _cleanups: (() => void)[] = [];
+  private _transients = new Set<HTMLElement>();
+  private _picker = new FilePickerGuard();
+  private _importingFile = false;
+  private _syncedCodec = '';
+  private _codecRaf: number | null = null;
+  onProjectCommitted: (() => void) | null = null;
 
   constructor(private root: HTMLElement) {
     this.toolbar = new Toolbar();
@@ -38,6 +52,123 @@ export class App {
     this._initCompartments();
     this._bindGlobalEvents();
     this._subscribeStore();
+  }
+
+  get isNativeDialogOpen(): boolean { return this._picker.active || this._importingFile; }
+
+  getCodecDraft(): string | null {
+    const text = this.root.querySelector<HTMLTextAreaElement>('#codec-textarea')?.value;
+    return text !== undefined && text !== this._syncedCodec ? text : null;
+  }
+
+  restoreCodecDraft(draft: string): void {
+    const text = this.root.querySelector<HTMLTextAreaElement>('#codec-textarea');
+    if (text) text.value = draft;
+  }
+
+  showRecoveryWarning(reason: 'storage' | 'audio' | 'restore'): void {
+    this._showToast(t(`app.recovery_${reason}`));
+  }
+
+  destroy(): void {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    this._lifetime.abort();
+    if (this._codecRaf !== null) cancelAnimationFrame(this._codecRaf);
+    this._picker.end();
+    playbackController.stop();
+    this._storeUnsub?.();
+    window.removeEventListener('i18n-change', this._updateTexts);
+    for (const cleanup of this._cleanups) {
+      try { cleanup(); } catch (error) { console.warn('App cleanup failed:', error); }
+    }
+    this._cleanups = [];
+    for (const element of this._transients) element.remove();
+    this._transients.clear();
+    for (const panel of this.panels.values()) panel.destroy();
+    this.panels.clear();
+    this.visualizer.destroy();
+    this.toolbar.destroy();
+    this._audioPlayer.pause();
+    this._audioPlayer.removeAttribute('src');
+    this._audioPlayer.load();
+    this.onProjectCommitted = null;
+    this.root.replaceChildren();
+  }
+
+  /** All external project inputs stage resources before replacing the current project. */
+  async loadProject(raw: string, successMessage: string | null = t('app.codecApplySuccess')): Promise<boolean> {
+    if (this._destroyed) return false;
+    if (this._loadingProject) {
+      this._showToast(t('app.projectLoadBusy'));
+      return false;
+    }
+    const states = ProjectSerializer.deserialize(raw);
+    if (!states) {
+      this._showToast(t('app.codecInvalid'));
+      return false;
+    }
+
+    this._loadingProject = true;
+    const prepared = new Map<string, CompartmentPanel>();
+    let committed = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const signal = this._lifetime?.signal;
+    let onAbort: (() => void) | undefined;
+    try {
+      for (const state of states) {
+        const panel = new CompartmentPanel(state.config.id, state);
+        prepared.set(state.config.id, panel);
+        this._bindPanelEvents(panel);
+      }
+      await Promise.race([
+        Promise.all([...prepared.values()].map(panel => panel.ready)),
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('Project resource loading timed out')), PROJECT_LIMITS.loadTimeoutMs);
+          onAbort = () => reject(new Error('App disposed'));
+          signal?.addEventListener('abort', onAbort, { once: true });
+        }),
+      ]);
+      if (this._destroyed) throw new Error('App disposed');
+
+      const previousPanels = this.panels;
+      const previousStates = [...appStore.getAll()];
+      const previousDraft = this.getCodecDraft();
+      playbackController.stop();
+      try {
+        this.compartmentsEl.replaceChildren(...[...prepared.values()].map(panel => panel.el));
+        this.panels = prepared;
+        appStore.loadProject(states);
+        this._syncCodecTextarea(true);
+        for (const panel of prepared.values()) panel.el.classList.add('comp--visible');
+      } catch (error) {
+        this.panels = previousPanels;
+        this.compartmentsEl.replaceChildren(...[...previousPanels.values()].map(panel => panel.el));
+        appStore.loadProject(previousStates);
+        if (previousDraft !== null) this.restoreCodecDraft(previousDraft);
+        throw error;
+      }
+      committed = true;
+      for (const panel of previousPanels.values()) {
+        try { panel.destroy(); } catch (error) { console.error('Old panel cleanup failed:', error); }
+      }
+      try { this.onProjectCommitted?.(); } catch (error) { console.warn('Project commit notification failed:', error); }
+      if (successMessage) this._showToast(successMessage);
+      return true;
+    } catch (error) {
+      console.error('Project loading failed; previous project retained:', error);
+      this._showToast(t('app.projectLoadFailed'));
+      return false;
+    } finally {
+      clearTimeout(timeout);
+      if (onAbort) signal?.removeEventListener('abort', onAbort);
+      if (!committed) {
+        for (const panel of prepared.values()) {
+          try { panel.destroy(); } catch (error) { console.error('Staged panel cleanup failed:', error); }
+        }
+      }
+      this._loadingProject = false;
+    }
   }
 
   // ---- Layout ----
@@ -148,12 +279,7 @@ export class App {
     codecSection.querySelector('#btn-reset-codec')?.addEventListener('click', (e) => {
       e.stopPropagation();
       if (confirm(t('app.codecResetConfirm'))) {
-        if (appStore.isPlaying) {
-          playbackController.stop();
-        }
-        appStore.resetToDefault();
-        this.root.dispatchEvent(new CustomEvent('app:project-loaded', { bubbles: true }));
-        this._showToast(t('app.codecReset') + ' ✓');
+        void this.loadProject(ProjectSerializer.serialize(appStore.createDefaultProject()), t('app.codecReset') + ' ✓');
       }
     });
 
@@ -161,6 +287,7 @@ export class App {
       e.stopPropagation();
       const textarea = this.root.querySelector<HTMLTextAreaElement>('#codec-textarea');
       if (!textarea) return;
+      this._syncCodecTextarea();
       try {
         await navigator.clipboard.writeText(textarea.value);
         this._showToast(t('app.codecCopySuccess'));
@@ -192,37 +319,29 @@ export class App {
     const fileInput = codecSection.querySelector('#input-load-mp3') as HTMLInputElement;
     codecSection.querySelector('#btn-load-mp3')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      // 发放“免死金牌”：因为打开文件管理器会导致浏览器切后台，防止回来时被强制重载
-      (window as any).__tmx_prevent_reload = true;
-      fileInput?.click();
+      this._picker.begin(fileInput);
+      try { fileInput.click(); } catch (error) { this._picker.end(); throw error; }
     });
 
     fileInput?.addEventListener('change', async (e) => {
       const file = (e.target as HTMLInputElement).files?.[0];
       if (!file) return;
-
+      this._importingFile = true;
       try {
-        const slice = file.slice(0, 1024 * 1024);
+        const slice = file.slice(0, EXPORT_LIMITS.maxId3Bytes);
         const buffer = await slice.arrayBuffer();
-        const code = Mp3Exporter.extractStateFromMp3(buffer);
+        const code = ProjectId3.read(buffer);
         if (code) {
-          const states = ProjectSerializer.deserialize(code);
-          if (states && states.length > 0) {
-            if (appStore.isPlaying) {
-              playbackController.stop();
-            }
-            appStore.loadProject(states);
-            this.root.dispatchEvent(new CustomEvent('app:project-loaded', { bubbles: true }));
-            this._showToast(t('app.codecApplySuccess'));
-          } else {
-            this._showToast(t('app.codecInvalid'));
-          }
+          await this.loadProject(code);
         } else {
-          this._showToast(t('app.loadFailed') + ' No ToneMatrix state found in this MP3');
+          this._showToast(t('app.mp3StateUnavailable'));
         }
       } catch (err) {
         console.error('Error reading MP3:', err);
+        this._showToast(t('app.projectLoadFailed'));
       } finally {
+        this._importingFile = false;
+        this._picker.end();
         fileInput.value = ''; // reset
       }
     });
@@ -232,18 +351,7 @@ export class App {
       const textarea = this.root.querySelector<HTMLTextAreaElement>('#codec-textarea');
       if (!textarea) return;
       const raw = textarea.value.trim();
-      const states = ProjectSerializer.deserialize(raw);
-      if (!states || states.length === 0) {
-        this._showToast(t('app.codecInvalid'));
-        return;
-      }
-      if (appStore.isPlaying) {
-        playbackController.stop();
-      }
-      appStore.loadProject(states);
-      this.root.dispatchEvent(new CustomEvent('app:project-loaded', { bubbles: true }));
-      this._showToast(t('app.codecApplySuccess'));
-      this._syncCodecTextarea(true);
+      void this.loadProject(raw);
     });
 
     // Initial sync of codec textarea
@@ -294,14 +402,19 @@ export class App {
     // Toggle spectrum
     specHeader.addEventListener('click', () => {
       specSection.classList.toggle('spectrum-section--collapsed');
+      if (appStore.isPlaying && !specSection.classList.contains('spectrum-section--collapsed')) {
+        this._tryConnectVisualizer();
+        if (this._visualizerConnected) this.visualizer.start();
+      } else this.visualizer.stop();
     });
 
     // Visualizer
     this.visualizer = new SpectrumVisualizer(specCanvas);
-    this.visualizer.start();
 
-    // Showcase section unconditionally placed BEFORE waline section
-    this._initShowcase(bottomPanel);
+    // 网页版展示作品试听；桌面版不创建试听区或请求音乐索引。
+    if (AppConfig.enableShowcase) {
+      this._initShowcase(bottomPanel);
+    }
 
     // Waline section (conditional)
     if (AppConfig.enableComments) {
@@ -335,17 +448,20 @@ export class App {
       // Lazy load Waline via IntersectionObserver
       const walineEl = walineSection.querySelector('#waline') as HTMLElement;
       if (walineEl) {
-        const observer = new IntersectionObserver((entries, obs) => {
-          if (entries[0].isIntersecting) {
+        const observer = new IntersectionObserver(async (entries, obs) => {
+          if (!this._destroyed && entries[0]?.isIntersecting) {
             obs.disconnect(); // Only init once
             try {
-              initWaline({
+              const [{ init: initWaline }] = await Promise.all([import('@waline/client'), import('@waline/client/waline.css')]);
+              if (this._destroyed) return;
+              const waline = initWaline({
                 el: '#waline',
                 serverURL: AppConfig.walineServerURL,
                 dark: true,
                 search: false,
                 imageUploader: false,
               });
+              this._cleanups.push(() => waline?.destroy());
               this._initWalineObserver();
             } catch (e) {
               console.error('Failed to initialize Waline:', e);
@@ -358,6 +474,7 @@ export class App {
         }, { rootMargin: '200px' }); // Trigger when within 200px of viewport
 
         observer.observe(walineEl);
+        this._cleanups.push(() => observer.disconnect());
       }
     }
 
@@ -372,7 +489,8 @@ export class App {
     hint.className = 'mobile-scroll-hint';
     hint.textContent = msg;
     document.body.appendChild(hint);
-    setTimeout(() => hint.remove(), duration);
+    const remove = this._ownTransient(hint);
+    setTimeout(remove, duration);
   }
 
   private _bindResizer(resizer: HTMLElement, target: HTMLElement) {
@@ -389,6 +507,8 @@ export class App {
       document.removeEventListener('mouseup', onMouseUp);
       resizer.classList.remove('active');
     };
+    this._cleanups.push(onMouseUp);
+    window.addEventListener('blur', onMouseUp, { signal: this._lifetime.signal });
 
     resizer.addEventListener('mousedown', (e: MouseEvent) => {
       e.preventDefault();
@@ -404,22 +524,12 @@ export class App {
     const target = this.root.querySelector('#waline');
     if (!target) return;
 
-    const observer = new MutationObserver(() => {
-      const contents = target.querySelectorAll('.wl-content p:not([data-processed])');
-      contents.forEach(p => {
-        p.setAttribute('data-processed', 'true');
-        // Replace TMX_v2 code with play button and truncated snippet
-        p.innerHTML = p.innerHTML.replace(/TMX_v3(?:\|[0-9a-zA-Z\.,\-]+)+/g, (match) => {
-          const snippet = match.substring(0, 15) + '...';
-          return `<div style="display:inline-flex; align-items:center; gap:8px; margin:4px 0;">
-            <code style="font-size:11px; color:var(--text-secondary); background:rgba(255,255,255,0.05); padding:3px 6px; border-radius:4px; font-family:var(--font-mono);">${snippet}</code>
-            <button class="btn-play-code btn-accent-small" data-code="${match}" title="${match}">▶ 加载代码</button>
-          </div>`;
-        });
-      });
-    });
+    const enhance = () => target.querySelectorAll('.wl-content').forEach(content => enhanceProjectCodes(content, t('app.commentLoadCode')));
+    const observer = new MutationObserver(enhance);
 
-    observer.observe(target, { childList: true, subtree: true });
+    observer.observe(target, { childList: true, subtree: true, characterData: true });
+    enhance();
+    this._cleanups.push(() => observer.disconnect());
 
     // Handle clicks on dynamically added buttons
     target.addEventListener('click', (e) => {
@@ -428,15 +538,7 @@ export class App {
       const code = btn.getAttribute('data-code');
       if (code) {
         this._showConfirmModal(code, () => {
-          const states = ProjectSerializer.deserialize(code);
-          if (states && states.length > 0) {
-            if (appStore.isPlaying) Tone.Transport.stop();
-            appStore.loadProject(states);
-            this.root.dispatchEvent(new CustomEvent('app:project-loaded', { bubbles: true }));
-            this._showToast(t('app.codecApplySuccess') || '✓ 成功加载代码！');
-          } else {
-            this._showToast(t('app.codecInvalid') || '代码格式错误');
-          }
+          void this.loadProject(code);
         });
       }
     });
@@ -444,24 +546,26 @@ export class App {
 
   private _showConfirmModal(code: string, onConfirm: () => void) {
     const overlay = document.createElement('div');
+    const close = this._ownTransient(overlay);
     overlay.className = 'tmx-modal-overlay';
     overlay.innerHTML = `
       <div class="tmx-modal">
         <h3 style="margin-bottom: 12px; color: var(--text-primary); font-size: 16px;">⚠️ 确认加载代码</h3>
         <p style="color: var(--text-secondary); margin-bottom: 12px; font-size: 13px;">即将加载以下项目数据，当前内容会被覆盖。确定加载吗？</p>
-        <textarea readonly class="codec-textarea" style="height: 120px; margin-bottom: 16px; font-size: 11px; width: 100%; border-color: var(--border); background: rgba(0,0,0,0.2); color: var(--text-muted); border-radius: 4px; padding: 8px;">${code}</textarea>
+        <textarea readonly class="codec-textarea" style="height: 120px; margin-bottom: 16px; font-size: 11px; width: 100%; border-color: var(--border); background: rgba(0,0,0,0.2); color: var(--text-muted); border-radius: 4px; padding: 8px;"></textarea>
         <div style="display: flex; gap: 12px; justify-content: flex-end;">
           <button class="btn-ghost" id="btn-cancel" style="padding: 6px 16px; border-radius: 6px; cursor:pointer; color: var(--text-secondary);">取消</button>
           <button class="btn-accent-small" id="btn-confirm" style="padding: 6px 16px; font-size:13px;">确定加载</button>
         </div>
       </div>
     `;
+    overlay.querySelector('textarea')!.value = code;
     document.body.appendChild(overlay);
 
-    overlay.querySelector('#btn-cancel')!.addEventListener('click', () => overlay.remove());
+    overlay.querySelector('#btn-cancel')!.addEventListener('click', close);
     overlay.querySelector('#btn-confirm')!.addEventListener('click', () => {
       onConfirm();
-      overlay.remove();
+      close();
     });
   }
 
@@ -563,31 +667,32 @@ export class App {
         progressSlider.value = this._audioPlayer.currentTime.toString();
         currentTimeEl.textContent = formatTime(this._audioPlayer.currentTime);
       }
-    });
+    }, { signal: this._lifetime.signal });
 
     this._audioPlayer.addEventListener('loadedmetadata', () => {
       progressSlider.max = this._audioPlayer.duration.toString();
       durationEl.textContent = formatTime(this._audioPlayer.duration);
-    });
+    }, { signal: this._lifetime.signal });
 
     this._audioPlayer.addEventListener('ended', () => {
       this._updatePlayingUI(null, null);
-    });
+    }, { signal: this._lifetime.signal });
     this._audioPlayer.addEventListener('pause', () => {
       playPauseBtn.textContent = '▶';
       this._updatePlayingUI(this._currentPlayingSrc, this._currentPlayingBtn);
-    });
+    }, { signal: this._lifetime.signal });
     this._audioPlayer.addEventListener('play', () => {
       playPauseBtn.textContent = '⏸';
       playerContainer.style.display = 'flex';
-    });
+    }, { signal: this._lifetime.signal });
 
     try {
-      const res = await fetch('pm/index.json');
+      const res = await fetch(assetUrl('pm/index.json'), { signal: this._lifetime.signal });
       if (!res.ok) throw new Error('Failed to fetch index');
-      const data = await res.json();
+      const folders = parseShowcaseIndex(await res.json());
+      if (this._destroyed) return;
 
-      if (!data.folders || data.folders.length === 0) {
+      if (!folders.length) {
         section.style.display = 'none';
         return;
       }
@@ -609,12 +714,14 @@ export class App {
           playbackController.stop();
         }
 
-        this._audioPlayer.src = `pm/${src}`;
+        const url = showcaseAudioUrl(src);
+        if (!url) return;
+        this._audioPlayer.src = url;
         this._audioPlayer.play().catch(console.error);
         this._updatePlayingUI(src, btn);
       };
 
-      const renderMusicList = (folder: any) => {
+      const renderMusicList = (folder: typeof folders[number]) => {
         musicList.innerHTML = '';
         if (!folder.songs || folder.songs.length === 0) {
           musicList.innerHTML = '<div class="empty-text">No tracks found</div>';
@@ -623,12 +730,15 @@ export class App {
         for (const song of folder.songs) {
           const item = document.createElement('div');
           item.className = 'showcase-item';
-          item.innerHTML = `<button class="btn-play-audio btn-play-music" data-src="${song.path}">▶</button> <span class="item-name">${song.name}</span>`;
-
-          const btn = item.querySelector('.btn-play-audio') as HTMLElement;
-          if (btn) {
-            btn.addEventListener('click', () => playAudio(song.path, btn));
-          }
+          const btn = document.createElement('button');
+          btn.className = 'btn-play-audio btn-play-music';
+          btn.dataset.src = song.path;
+          btn.textContent = '▶';
+          const title = document.createElement('span');
+          title.className = 'item-name';
+          title.textContent = song.name;
+          item.append(btn, title);
+          btn.addEventListener('click', () => playAudio(song.path, btn));
           musicList.appendChild(item);
         }
 
@@ -641,27 +751,34 @@ export class App {
         }
       };
 
-      let firstFolder = data.folders.find((f: any) => f.name !== 'common');
-      if (!firstFolder && data.folders.length > 0) firstFolder = data.folders[0];
+      const firstFolder = folders.find(folder => folder.name !== 'common') ?? folders[0];
 
-      for (const folder of data.folders) {
+      for (const folder of folders) {
         hasSamples = true;
         const item = document.createElement('div');
         item.className = 'showcase-item folder-item';
         if (folder === firstFolder) item.classList.add('active');
 
-        let btnHtml = '';
+        let btn: HTMLButtonElement | null = null;
         if (folder.sample) {
-          btnHtml = `<button class="btn-play-audio btn-play-sample" data-src="${folder.sample}">▶</button>`;
+          btn = document.createElement('button');
+          btn.className = 'btn-play-audio btn-play-sample';
+          btn.dataset.src = folder.sample;
+          btn.textContent = '▶';
+          item.appendChild(btn);
         }
 
         const folderDisplayName = folder.name === 'common' ? 'Common (其他)' : folder.name;
-        item.innerHTML = `${btnHtml} <span class="item-name" style="flex:1; cursor:pointer;">${folderDisplayName}</span>`;
-
-        const btn = item.querySelector('.btn-play-audio') as HTMLElement;
+        const title = document.createElement('span');
+        title.className = 'item-name';
+        title.style.cssText = 'flex:1;cursor:pointer';
+        title.textContent = folderDisplayName;
+        item.appendChild(title);
         if (btn) {
+          const sampleButton = btn;
           btn.addEventListener('click', (e) => {
-            playAudio(folder.sample, btn);
+            e.stopPropagation();
+            playAudio(folder.sample!, sampleButton);
           });
         }
 
@@ -781,11 +898,11 @@ export class App {
 
   private _loadDescription(): void {
     const lang = getLang();
-    fetch(`description_${lang}.html`)
-      .then(res => res.text())
+    fetch(assetUrl(`description_${lang}.html`), { signal: this._lifetime.signal })
+      .then(res => { if (!res.ok) throw new Error('Description unavailable'); return res.text(); })
       .then(html => {
         const body = this.root.querySelector('.desc-body') as HTMLElement;
-        if (body) body.innerHTML = html;
+        if (body && !this._destroyed && lang === getLang()) body.innerHTML = html;
       })
       .catch(err => console.warn('Failed to load description:', err));
   }
@@ -808,7 +925,7 @@ export class App {
 
     // Animate in
     requestAnimationFrame(() => {
-      panel.el.classList.add('comp--visible');
+      if (!this._destroyed) panel.el.classList.add('comp--visible');
     });
   }
 
@@ -832,7 +949,7 @@ export class App {
   private _bindPanelEvents(panel: CompartmentPanel): void {
     panel.el.addEventListener('compartment:add', (e) => {
       const newId = appStore.addCompartment();
-      this._triggerNewCompHint();
+      if (newId) this._triggerNewCompHint();
     });
 
     panel.el.addEventListener('compartment:remove', (e) => {
@@ -851,19 +968,9 @@ export class App {
   private _bindGlobalEvents(): void {
     window.addEventListener('resize', () => {
       this.panels.forEach(p => p.resize());
-    });
+    }, { signal: this._lifetime.signal });
 
 
-
-    this.root.addEventListener('app:project-loaded', () => {
-      for (const id of [...this.panels.keys()]) {
-        this._removePanel(id);
-      }
-      for (const state of appStore.getAll()) {
-        this._addPanel(state.config.id);
-      }
-      this._syncCodecTextarea(true);
-    });
 
     // PWA Install Logic
     let deferredPrompt: any = null;
@@ -872,7 +979,7 @@ export class App {
       e.preventDefault();
       // Stash the event so it can be triggered later.
       deferredPrompt = e;
-    });
+    }, { signal: this._lifetime.signal });
 
     this.root.addEventListener('app:install-pwa', async () => {
       if (deferredPrompt) {
@@ -888,7 +995,7 @@ export class App {
         // (like iOS Safari or many Chinese browsers)
         this._showToast(t('app.pwaFallback'));
       }
-    });
+    }, { signal: this._lifetime.signal });
 
     // Drag-and-drop MP3 to load state
     document.body.addEventListener('dragover', (e) => {
@@ -896,7 +1003,7 @@ export class App {
       if (e.dataTransfer) {
         e.dataTransfer.dropEffect = 'copy';
       }
-    });
+    }, { signal: this._lifetime.signal });
 
     document.body.addEventListener('drop', async (e) => {
       e.preventDefault();
@@ -906,34 +1013,26 @@ export class App {
 
       try {
         // Only read the first 1MB to avoid memory crash and we know ID3 is at the beginning
-        const slice = file.slice(0, 1024 * 1024);
+        const slice = file.slice(0, EXPORT_LIMITS.maxId3Bytes);
         const buffer = await slice.arrayBuffer();
-        const code = Mp3Exporter.extractStateFromMp3(buffer);
+        const code = ProjectId3.read(buffer);
         if (code) {
-          const states = ProjectSerializer.deserialize(code);
-          if (states && states.length > 0) {
-            if (appStore.isPlaying) {
-              playbackController.stop();
-            }
-            appStore.loadProject(states);
-            this.root.dispatchEvent(new CustomEvent('app:project-loaded', { bubbles: true }));
-            this._showToast(t('app.codecApplySuccess'));
-          } else {
-            this._showToast(t('app.codecInvalid'));
-          }
+          await this.loadProject(code);
         } else {
-          this._showToast(t('app.loadFailed') + ' No ToneMatrix state found in this MP3');
+          this._showToast(t('app.mp3StateUnavailable'));
         }
       } catch (err) {
         console.error('Error reading dropped MP3:', err);
+        this._showToast(t('app.projectLoadFailed'));
       }
-    });
+    }, { signal: this._lifetime.signal });
   }
 
   // ---- Store subscription ----
 
   private _subscribeStore(): void {
     this._storeUnsub = appStore.subscribe(async (event) => {
+      if (event.type === 'PROJECT_LIMIT_REACHED') this._showToast(t('app.projectLimitReached'));
       if (event.type === 'PLAYBACK_STARTED') {
         if (this._currentPlayingSrc && !this._audioPlayer.paused) {
           this._audioPlayer.pause();
@@ -942,21 +1041,26 @@ export class App {
 
       if (event.type === 'COMPARTMENT_ADDED') {
         this._addPanel(event.compartmentId);
-        this._syncCodecTextarea();
+        this._queueCodecSync();
       } else if (event.type === 'COMPARTMENT_REMOVED') {
         this._removePanel(event.compartmentId);
         appStore.relabelAll();
-        this._syncCodecTextarea();
+        this._queueCodecSync();
       } else if (
         event.type === 'GRID_CHANGED' ||
         event.type === 'GRID_CLEARED' ||
         event.type === 'COMPARTMENT_CONFIG_CHANGED' ||
         event.type === 'PROJECT_LOADED'
       ) {
-        this._syncCodecTextarea(event.type === 'PROJECT_LOADED');
+        if (event.type === 'PROJECT_LOADED') this._syncCodecTextarea(true);
+        else this._queueCodecSync();
       } else if (event.type === 'PLAYBACK_STARTED') {
-        // Connect visualizer after AudioContext is running
-        this._tryConnectVisualizer();
+        if (!this.root.querySelector('.spectrum-section--collapsed')) {
+          this._tryConnectVisualizer();
+          if (this._visualizerConnected) this.visualizer.start();
+        }
+      } else if (event.type === 'PLAYBACK_STOPPED') {
+        this.visualizer.stop();
       }
     });
   }
@@ -977,20 +1081,36 @@ export class App {
   private _syncCodecTextarea(force = false): void {
     const textarea = this.root.querySelector<HTMLTextAreaElement>('#codec-textarea');
     if (!textarea) return;
-    if (force || document.activeElement !== textarea) {
+    if (force || (textarea.value === this._syncedCodec && document.activeElement !== textarea)) {
       textarea.value = ProjectSerializer.serialize(appStore.getAll());
+      this._syncedCodec = textarea.value;
     }
   }
 
+  private _queueCodecSync(): void {
+    if (this._codecRaf !== null || this._destroyed) return;
+    this._codecRaf = requestAnimationFrame(() => {
+      this._codecRaf = null;
+      if (!this._destroyed) this._syncCodecTextarea();
+    });
+  }
+
   private _showToast(msg: string): void {
+    if (this._destroyed) return;
     const toast = document.createElement('div');
     toast.className = 'toast';
     toast.textContent = msg;
     document.body.appendChild(toast);
+    const remove = this._ownTransient(toast);
     requestAnimationFrame(() => toast.classList.add('toast--visible'));
     setTimeout(() => {
       toast.classList.remove('toast--visible');
-      setTimeout(() => toast.remove(), 400);
+      setTimeout(remove, 400);
     }, 2500);
+  }
+
+  private _ownTransient(element: HTMLElement): () => void {
+    this._transients.add(element);
+    return () => { element.remove(); this._transients.delete(element); };
   }
 }

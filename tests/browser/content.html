@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Content safety browser checks</title>
+<h1>Content safety browser checks</h1><button id="run">Run checks</button><pre id="results">Ready</pre><div id="fixture"></div>
+<script type="module">
+import { App } from '../../src/ui/App';
+import { enhanceProjectCodes } from '../../src/ui/ContentSafety';
+const output = document.querySelector('#results'), fixture = document.querySelector('#fixture');
+const assert = (value, message) => { if (!value) throw Error(message); };
+const write = text => { output.textContent += '\n' + text; };
+document.querySelector('#run').addEventListener('click', async event => {
+  event.target.disabled = true; output.textContent = 'Running'; fixture.replaceChildren();
+  const originalFetch = window.fetch;
+  const app = Object.create(App.prototype);
+  Object.assign(app, {root:fixture,_lifetime:new AbortController(),_destroyed:false,_audioPlayer:new Audio(),_cleanups:[],_transients:new Set()});
+  try {
+    const label = '<img data-evil src=x onerror="alert(1)">';
+    window.fetch = async (...args) => String(args[0]).endsWith('/pm/index.json') ? new Response(JSON.stringify({folders:[{
+      name:label,sample:'https://evil.test/track.mp3',songs:[{name:label,path:'literal/track.mp3'},{name:'outside',path:'../outside.mp3'}],
+    }]}), {headers:{'Content-Type':'application/json'}}) : originalFetch(...args);
+    await app._initShowcase(fixture);
+    assert(fixture.querySelectorAll('.showcase-item').length === 2, 'Invalid paths were not excluded');
+    assert(!fixture.querySelector('[data-evil]') && fixture.textContent.includes(label), 'Filename became HTML');
+    assert(fixture.querySelectorAll('.btn-play-audio').length === 1, 'External sample URL became a play button');
+    write('PASS actual showcase UI renders malicious labels as text and excludes escaping URLs');
+
+    const code = 'TMX_v3|1,120,0,1,0,0.80,720,0,8000';
+    const paragraph = document.createElement('p'), strong = document.createElement('strong'), link = document.createElement('a');
+    strong.textContent = 'formatting'; link.textContent = code; link.href = 'https://example.test/';
+    paragraph.append('before <img data-evil> ',strong,' '+code+' after ',link); fixture.append(paragraph);
+    enhanceProjectCodes(paragraph,'Load'); enhanceProjectCodes(paragraph,'Load');
+    assert(paragraph.querySelectorAll('.btn-play-code').length === 1, 'Duplicate or linked code enhanced');
+    assert(strong.parentElement === paragraph && link.parentElement === paragraph, 'Existing nodes were rewritten');
+    assert(!paragraph.querySelector('[data-evil]') && paragraph.querySelector('button').dataset.code === code, 'Comment text crossed its DOM boundary');
+    const inlineCode = document.createElement('code'); inlineCode.textContent=code; paragraph.append(inlineCode);
+    enhanceProjectCodes(paragraph,'Load');
+    assert(inlineCode.querySelector('.btn-play-code') && inlineCode.parentElement===paragraph, 'Inline Markdown code lost its load action');
+    write('PASS comment enhancement preserves nodes/links, is idempotent, and only replaces text');
+
+    const unsafe = '</textarea><img data-evil src=x onerror=alert(1)>';
+    app._showConfirmModal(unsafe,()=>{});
+    const modal = document.querySelector('.tmx-modal-overlay');
+    assert(modal.querySelector('textarea').value === unsafe && !modal.querySelector('[data-evil]'), 'Modal content became markup');
+    modal.querySelector('#btn-cancel').click();
+    write('PASS confirmation text cannot escape its textarea');
+    write('ALL CHECKS PASSED');
+  } catch(error) { write('FAIL: '+error.message); console.error(error); }
+  finally { window.fetch = originalFetch; app._lifetime.abort(); for(const cleanup of app._cleanups) cleanup(); event.target.disabled = false; }
+});
+</script></html>

@@ -45,6 +45,7 @@ export interface CompartmentState {
 
 // ---- Event bus types ----
 export type AppEvent =
+  | { type: 'PROJECT_LIMIT_REACHED' }
   | { type: 'GRID_CHANGED';              compartmentId: string; col: number; row: number; value: boolean }
   | { type: 'GRID_CLEARED';              compartmentId: string }
   | { type: 'COMPARTMENT_ADDED';         compartmentId: string }

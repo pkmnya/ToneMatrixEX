@@ -37,6 +37,10 @@ export class BitmapCodec {
    * Returns a boolean[][] of shape [cols][rows].
    */
   static decode(hex: string, cols: number, rows: number): boolean[][] {
+    if (!Number.isSafeInteger(cols) || cols < 1 || !Number.isSafeInteger(rows) || rows < 1 ||
+        typeof hex !== 'string' || hex.length !== this.encodedLength(cols, rows) || !/^[0-9a-f]+$/i.test(hex)) {
+      throw new Error('Invalid grid bitmap');
+    }
     const grid: boolean[][] = Array.from({ length: cols }, () =>
       new Array<boolean>(rows).fill(false)
     );
@@ -44,9 +48,7 @@ export class BitmapCodec {
     let hexIdx = 0;
     for (let x = 0; x < cols; x++) {
       for (let y = 0; y < rows; y += 4) {
-        if (hexIdx >= hex.length) break;
         const nibble = parseInt(hex[hexIdx++], 16);
-        if (isNaN(nibble)) continue;
         for (let i = 0; i < 4 && y + i < rows; i++) {
           grid[x][y + i] = ((nibble >> (3 - i)) & 1) === 1;
         }

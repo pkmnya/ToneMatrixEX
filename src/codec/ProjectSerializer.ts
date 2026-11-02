@@ -2,10 +2,10 @@
  * ProjectSerializer — serializes/deserializes the entire project to a string.
  *
  * Format:
- *   TMX_v2|<comp1>|<comp2>|...
+ *   TMX_v3|<comp1>|<comp2>|...
  *
  * Each compartment:
- *   <active>,<bpm>,<noteRange>,<width>,<waveType>,<volume>,<panelWidth>,<HEXBITMAP>
+ *   <active>,<bpm>,<noteRange>,<width>,<waveType>,<volume>,<panelWidth>,<fx>,<HEXBITMAP>
  *
  * This format is URL-hash-safe (no base64, just hex + delimiters).
  */
@@ -14,6 +14,23 @@ import type { CompartmentState, NoteRange, WaveType, FxType } from '../core/type
 import { NOTE_RANGE_ROWS } from '../core/types';
 import { BitmapCodec } from './BitmapCodec';
 import { t } from '../core/i18n';
+import { PROJECT_LIMITS } from '../core/ProjectLimits';
+
+let loadedProjectSequence = 0;
+
+function readNumber(raw: string, min: number, max: number, integer = false): number {
+  if (!/^\d+(?:\.\d+)?$/.test(raw)) throw new Error('Invalid number');
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
+    throw new Error('Number outside project limits');
+  }
+  return value;
+}
+
+function readCode<T>(table: Record<string, T>, code: string): T {
+  if (!Object.hasOwn(table, code)) throw new Error('Unknown enum code');
+  return table[code];
+}
 
 const VERSION_PREFIX = 'TMX_v3';
 const SEP_OUTER = '|';
@@ -89,52 +106,57 @@ export class ProjectSerializer {
     return [VERSION_PREFIX, ...parts].join(SEP_OUTER);
   }
 
-    static deserialize(raw: string): CompartmentState[] | null {
+  static deserialize(raw: string): CompartmentState[] | null {
     try {
+      if (typeof raw !== 'string' || raw.length > PROJECT_LIMITS.maxCodeLength) return null;
       const chunks = raw.split(SEP_OUTER);
-      const version = chunks[0];
-      if (version !== 'TMX_v3') return null;
+      if (chunks[0] !== VERSION_PREFIX || chunks.length < 2 ||
+          chunks.length - 1 > PROJECT_LIMITS.maxCompartments) return null;
 
-      const states: CompartmentState[] = [];
-
-      for (let i = 1; i < chunks.length; i++) {
-        const fields = chunks[i].split(SEP_INNER);
-        if (fields.length < 8) return null;
-
-        const [
-          activeStr, bpmStr, rangeCode, widthStr,
-          waveCode, volStr, panelWidthStr, 
-          fxCode, hex
-        ] = fields;
-        const noteRange: NoteRange = CODE_TO_NOTE_RANGE[rangeCode] ?? 'pentatonic';
-        const waveType:  WaveType  = CODE_TO_WAVE_TYPE[waveCode]   ?? 'sine';
-        const fxType:    FxType    = CODE_TO_FX_TYPE[fxCode]       ?? 'none';
-        const width      = Math.max(1, Math.min(512, parseInt(widthStr,  10) || 16));
-        const bpm        = Math.max(30, Math.min(400, parseInt(bpmStr,   10) || 120));
-        const volume     = Math.max(0, Math.min(1.5,  parseFloat(volStr)     || 0.8));
-        const panelWidth = Math.max(200, parseInt(panelWidthStr, 10) || 440);
+      let totalCells = 0;
+      // Validate the entire project before decoding even its first grid.
+      const validated = chunks.slice(1).map(chunk => {
+        const fields = chunk.split(SEP_INNER);
+        if (fields.length !== 9) throw new Error('Expected nine fields');
+        const [activeStr, bpmStr, rangeCode, widthStr, waveCode, volStr, panelWidthStr, fxCode, hex] = fields;
+        if (activeStr !== '0' && activeStr !== '1') throw new Error('Invalid active flag');
+        const noteRange = readCode(CODE_TO_NOTE_RANGE, rangeCode);
+        const waveType = readCode(CODE_TO_WAVE_TYPE, waveCode);
+        const fxType = readCode(CODE_TO_FX_TYPE, fxCode);
+        const width = readNumber(widthStr, 1, PROJECT_LIMITS.maxColumns, true);
+        const bpm = readNumber(bpmStr, 30, 400, true);
+        const volume = readNumber(volStr, 0, 1.5);
+        const panelWidth = readNumber(panelWidthStr, PROJECT_LIMITS.minPanelWidth, PROJECT_LIMITS.maxPanelWidth);
         const rows       = NOTE_RANGE_ROWS[noteRange];
-        const grid       = BitmapCodec.decode(hex, width, rows);
+        totalCells += width * rows;
+        if (totalCells > PROJECT_LIMITS.maxCells ||
+            hex.length !== BitmapCodec.encodedLength(width, rows) || !/^[0-9a-f]+$/i.test(hex)) {
+          throw new Error('Invalid bitmap or project budget exceeded');
+        }
+        return { noteRange, waveType, fxType, width, bpm, volume, panelWidth, rows, hex, isActive: activeStr === '1' };
+      });
 
-        states.push({
+      // Fresh IDs keep staged resources separate from the currently playing project.
+      const projectId = ++loadedProjectSequence;
+      return validated.map((value, i) => {
+        const { noteRange, waveType, fxType, width, bpm, volume, panelWidth, rows, hex, isActive } = value;
+        return {
           config: {
-            id: `comp-loaded-${i}`,
-            label: `${t('panel.label')} #${i}`,
+            id: `comp-loaded-${projectId}-${i}`,
+            label: `${t('panel.label')} #${i + 1}`,
             width,
             noteRange,
             bpm,
-            isActive: activeStr === '1',
+            isActive,
             waveType,
             volume,
             panelWidth,
             fxType,
           },
-          grid,
+          grid: BitmapCodec.decode(hex, width, rows),
           currentColumn: -1,
-        });
-      }
-
-      return states.length > 0 ? states : null;
+        };
+      });
     } catch {
       return null;
     }
@@ -149,7 +171,11 @@ export class ProjectSerializer {
 
   /** Decode from URL hash */
   static fromURLHash(hash: string): CompartmentState[] | null {
-    const raw = decodeURIComponent(hash.replace(/^#/, ''));
-    return this.deserialize(raw);
+    try {
+      if (hash.length > PROJECT_LIMITS.maxCodeLength * 3 + 1) return null;
+      return this.deserialize(decodeURIComponent(hash.replace(/^#/, '')));
+    } catch {
+      return null;
+    }
   }
 }

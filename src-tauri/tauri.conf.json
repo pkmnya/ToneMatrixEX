@@ -5,8 +5,8 @@
   "identifier": "com.pkmnya.tonematrixex",
   "build": {
     "frontendDist": "../dist",
-    "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:5173",
+    "beforeDevCommand": "npm run dev -- --mode desktop",
     "beforeBuildCommand": "npm run build:desktop"
   },
   "app": {
@@ -20,7 +20,32 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": {
+        "default-src": "'self'",
+        "base-uri": "'self'",
+        "object-src": "'none'",
+        "script-src": "'self' blob:",
+        "worker-src": "'self' blob:",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: https:",
+        "media-src": "'self' blob:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost https://ipc.localhost https://tonematrixex-comments.vercel.app https://unpkg.com",
+        "form-action": "'self' https://tonematrixex-comments.vercel.app"
+      },
+      "devCsp": {
+        "default-src": "'self'",
+        "base-uri": "'self'",
+        "object-src": "'none'",
+        "script-src": "'self' blob:",
+        "worker-src": "'self' blob:",
+        "style-src": "'self' 'unsafe-inline'",
+        "img-src": "'self' data: blob: https:",
+        "media-src": "'self' blob:",
+        "font-src": "'self' data:",
+        "connect-src": "'self' ipc: http://ipc.localhost https://ipc.localhost http://127.0.0.1:5173 ws://127.0.0.1:5173 https://tonematrixex-comments.vercel.app https://unpkg.com",
+        "form-action": "'self' https://tonematrixex-comments.vercel.app"
+      }
     }
   },
   "bundle": {

@@ -120,6 +120,8 @@ html, body {
 }
 
 /* Toolbar buttons */
+#btn-cancel-export[hidden] { display: none; }
+
 .toolbar-btn {
   display: inline-flex;
   align-items: center;
@@ -595,6 +597,9 @@ html, body {
   Neutralize Markdown elements in Waline comments
   Prevents API abusers from injecting malicious links, images, or large text
 */
+.tmx-comment-code { display:inline-flex;align-items:center;gap:8px;margin:4px 0; }
+.tmx-comment-code code { font-size:11px;color:var(--text-secondary);background:rgba(255,255,255,.05);padding:3px 6px;border-radius:4px; }
+
 .wl-content a {
   pointer-events: none !important;
   color: var(--text-muted) !important;

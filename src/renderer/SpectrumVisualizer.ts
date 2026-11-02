@@ -9,6 +9,7 @@ export class SpectrumVisualizer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private analyser: AnalyserNode | null = null;
+  private source: AudioNode | null = null;
   private dataArray: Uint8Array<ArrayBuffer> = new Uint8Array(0);
   private _raf: number | null = null;
   private _running = false;
@@ -20,11 +21,13 @@ export class SpectrumVisualizer {
 
   /** Call after Tone.start() — connects to Tone.Destination's audio context */
   connect(audioContext: AudioContext, destination: AudioNode): void {
+    this._disconnect();
     this.analyser = audioContext.createAnalyser();
     this.analyser.fftSize = 256;
     this.analyser.smoothingTimeConstant = 0.8;
     this.dataArray = new Uint8Array(this.analyser.frequencyBinCount) as Uint8Array<ArrayBuffer>;
     destination.connect(this.analyser);
+    this.source = destination;
   }
 
   start(): void {
@@ -44,7 +47,16 @@ export class SpectrumVisualizer {
 
   destroy(): void {
     this.stop();
-    this.analyser?.disconnect();
+    this._disconnect();
+  }
+
+  private _disconnect(): void {
+    if (this.analyser) {
+      try { this.source?.disconnect(this.analyser); } catch { /* already disconnected */ }
+      this.analyser.disconnect();
+    }
+    this.source = null;
+    this.analyser = null;
   }
 
   private _loop(): void {

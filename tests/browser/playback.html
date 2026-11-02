@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Playback browser regression checks</title>
+<h1>Playback browser regression checks</h1>
+<p>Run with the Vite dev server. Transport timing uses the real browser clock;
+  mute checks render into offline buffers and do not play audio.</p>
+<button id="run">Run checks</button>
+<pre id="results">Ready</pre>
+<script type="module">
+  import * as Tone from 'tone';
+  import { appStore } from '../../src/core/AppStore';
+  import { playbackController } from '../../src/core/PlaybackController';
+  import { audioEngine } from '../../src/audio/AudioEngine';
+
+  const output = document.querySelector('#results');
+  const write = text => { output.textContent += '\n' + text; };
+  const assert = (value, message) => { if (!value) throw Error(message); };
+  const compartment = (id, bpm) => ({
+    config: { id, label: id, width: 1, bpm, isActive: true, noteRange: 'pentatonic', waveType: 'sine', volume: .8, panelWidth: 720, fxType: 'none' },
+    grid: [Array(16).fill(false)], currentColumn: -1,
+  });
+
+  async function checkTransport() {
+    const plays = [], delayedDraws = [];
+    const originalPlay = audioEngine.playColumn;
+    const draw = Tone.getDraw();
+    const originalDrawSchedule = draw.schedule;
+    let complete;
+    const completed = new Promise(resolve => { complete = resolve; });
+    audioEngine.playColumn = (id, grid, col, range, time, duration) => {
+      plays.push({ id, col, time, duration });
+      if (plays.length === 8) complete();
+    };
+    draw.schedule = (callback) => { delayedDraws.push(callback); return draw; };
+    let timeout;
+    try {
+      appStore.loadProject([compartment('A', 400), compartment('B', 200)]);
+      await playbackController.start();
+      await Promise.race([completed, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error('Transport did not produce eight steps')), 5000);
+      })]);
+      playbackController.stop();
+      const expected = ['A','B','A','B','A','B','A','B'];
+      assert(plays.slice(0, 8).every((p, i) => p.id === expected[i] && p.col === 0), 'Single-column sequence repeated or skipped');
+      for (let i = 1; i < 8; i++) {
+        const interval = plays[i].time - plays[i - 1].time;
+        assert(Math.abs(interval - plays[i - 1].duration) < .003, 'BPM boundary interval mismatch: ' + interval);
+      }
+      delayedDraws.forEach(fn => fn());
+      assert(appStore.activeCompartmentId === null && appStore.getAll().every(s => s.currentColumn === -1), 'Stale Draw revived stopped playback');
+      write('PASS real Transport: A B A B A B A B at 400/200 BPM with Draw deliberately delayed');
+      write('Intervals: ' + plays.slice(1, 8).map((p, i) => (p.time - plays[i].time).toFixed(5)).join(', '));
+      write('PASS stopped cursors remain cleared after delayed Draw callbacks');
+    } finally {
+      clearTimeout(timeout);
+      playbackController.stop();
+      audioEngine.playColumn = originalPlay;
+      draw.schedule = originalDrawSchedule;
+    }
+  }
+
+  async function renderPeak(wave, volume) {
+    const config = { ...compartment('mute-' + wave, 120).config, waveType: wave };
+    const originalContext = Tone.getContext();
+    try {
+      const buffer = await Tone.Offline(async () => {
+        audioEngine.createPool(config);
+        await audioEngine.whenReady(config.id);
+        audioEngine.setVolume(config.id, 0);
+        if (volume > 0) audioEngine.setVolume(config.id, volume);
+        audioEngine.playColumn(config.id, [[true, ...Array(15).fill(false)]], 0, 'pentatonic', .01, .04);
+      }, .2, 1, 44100);
+      return buffer.getChannelData(0).reduce((peak, value) => Math.max(peak, Math.abs(value)), 0);
+    } finally {
+      Tone.setContext(originalContext);
+      audioEngine.disposePool(config.id);
+    }
+  }
+
+  document.querySelector('#run').addEventListener('click', async (event) => {
+    event.target.disabled = true;
+    output.textContent = 'Running';
+    try {
+      await Tone.start();
+      await checkTransport();
+      for (const wave of ['sine', 'piano']) {
+        const muted = await renderPeak(wave, 0);
+        const restored = await renderPeak(wave, .8);
+        assert(muted === 0 && restored > 0, 'Mute/restore failed for ' + wave);
+        write('PASS ' + wave + ': muted peak=' + muted + ', restored peak=' + restored.toFixed(6));
+      }
+      write('ALL CHECKS PASSED');
+    } catch (error) {
+      write('FAIL: ' + error.message);
+      console.error(error);
+    } finally {
+      event.target.disabled = false;
+    }
+  });
+</script>
+</html>

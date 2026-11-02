@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Export browser regression checks</title>
+<h1>Export browser regression checks</h1>
+<p>Uses real Tone, samples, lamejs and MP3 decoding. Playback recovery is muted.
+  Run with a Vite test middleware returning 404 for /samples/musicbox/ requests to exercise sample failure.</p>
+<button id="run">Run checks</button>
+<pre id="results">Ready</pre>
+<script type="module">
+  import * as Tone from 'tone';
+  import { Mp3Exporter } from '../../src/export/Mp3Exporter';
+  import { AudioFactory } from '../../src/audio/AudioFactory';
+  import { audioEngine } from '../../src/audio/AudioEngine';
+  import { playbackController } from '../../src/core/PlaybackController';
+  import { appStore } from '../../src/core/AppStore';
+  import { ProjectSerializer } from '../../src/codec/ProjectSerializer';
+
+  const output = document.querySelector('#results');
+  const assert = (condition, message) => { if (!condition) throw Error(message); };
+  const write = text => { output.textContent += '\n' + text; };
+  const part = (id, wave = 'sine', bpm = 400, width = 4) => ({
+    config: { id, label: id, width, bpm, isActive: true, noteRange: 'pentatonic', waveType: wave, volume: .8, panelWidth: 720, fxType: 'none' },
+    grid: Array.from({ length: width }, (_, i) => Array.from({ length: 16 }, (_, row) => row === 5 && i % 2 === 0)), currentColumn: -1,
+  });
+  const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  document.querySelector('#run').addEventListener('click', async event => {
+    event.target.disabled = true;
+    output.textContent = 'Running';
+    const live = Tone.getContext(), builds = [];
+    const originalBuild = AudioFactory.buildAudioChain;
+    let contextChanged = false;
+    const probe = setInterval(() => { if (Tone.getContext() !== live) contextChanged = true; }, 1);
+    AudioFactory.buildAudioChain = function(config, offline, context) {
+      const chain = originalBuild.call(this, config, offline, context);
+      if (offline) {
+        assert(context && chain.synthNode.context === context && chain.volNode.context === context && (!chain.fxNode || chain.fxNode.context === context), 'Nodes escaped their explicit offline context');
+        builds.push({context, chain});
+      }
+      return chain;
+    };
+    const cleanupVerified = () => {
+      assert(builds.every(({context, chain}) => context.disposed && chain.synthNode.disposed && chain.volNode.disposed && (!chain.fxNode || chain.fxNode.disposed)), 'Offline resources not disposed');
+      assert(Tone.getContext() === live && !contextChanged, 'Global live context changed');
+    };
+    try {
+      await audioEngine.init();
+      const project = [part('A'), part('B', 'piano', 200, 2)];
+      project[1].config.isActive = false;
+      const expected = ProjectSerializer.serialize(project), estimate = Mp3Exporter.estimate(project);
+      const blob = await Mp3Exporter.createMp3(project, progress => {
+        assert(Tone.getContext() === live, 'Progress callback received an offline global context');
+        if (progress.phase === 'rendering' && progress.compartmentIndex === 0) {
+          project[0].grid[0][5] = false; project[0].config.bpm = 180;
+        }
+      });
+      const bytes = await blob.arrayBuffer();
+      assert(Mp3Exporter.extractStateFromMp3(bytes) === expected, 'Embedded snapshot changed during editing');
+      const decoded = await live.decodeAudioData(bytes.slice(0));
+      const peak = decoded.getChannelData(0).reduce((value, sample) => Math.max(value, Math.abs(sample)), 0);
+      assert(peak > .001 && Math.abs(decoded.duration - estimate.durationSeconds) < .08, 'Encoded audio missing or wrong timeline');
+      cleanupVerified();
+      write(`PASS real MP3 encode/decode: ${blob.size} bytes, ${decoded.duration.toFixed(3)} s, peak=${peak.toFixed(5)}`);
+      write('PASS concurrent editing keeps one snapshot; inactive piano included; live context untouched');
+
+      // All effect constructors must also honour the explicit context and dispose cleanly.
+      for (const fxType of ['sustain', 'pingpong', 'chorus', 'phaser', 'tremolo']) {
+        const fx = part('fx-' + fxType, 'sine', 400, 1); fx.config.fxType = fxType;
+        const audio = await Mp3Exporter.createMp3([fx]);
+        assert(audio.size > 1000, 'Empty FX export: ' + fxType);
+        cleanupVerified();
+      }
+      write('PASS all six effects use isolated contexts and dispose after export');
+
+      let failed = false;
+      try { await Mp3Exporter.createMp3([part('missing', 'musicbox')]); }
+      catch (error) { failed = /could not load url/.test(error.message); }
+      assert(failed, 'Expected test middleware to return musicbox sample 404');
+      cleanupVerified();
+      const muted = part('live-after-failure'); muted.config.volume = 0;
+      appStore.loadProject([muted]); audioEngine.createPool(muted.config);
+      await playbackController.start(); await pause(250);
+      assert(appStore.isPlaying && appStore.getState(muted.config.id).currentColumn >= 0, 'Playback did not recover after sample failure');
+      playbackController.stop(); audioEngine.disposePool(muted.config.id);
+      write('PASS real sample 404 cleans up; live Transport and muted playback still run');
+
+      const controller = new AbortController(); let cancelled = false;
+      try {
+        await Mp3Exporter.createMp3([part('cancel')], progress => {
+          if (progress.phase === 'encoding') controller.abort();
+        }, controller.signal);
+      } catch (error) { cancelled = error.name === 'AbortError'; }
+      assert(cancelled, 'Encoding cancellation did not reject'); cleanupVerified();
+      const retry = await Mp3Exporter.createMp3([part('retry')]);
+      assert(retry.size > 1000, 'Cannot export after cancellation'); cleanupVerified();
+      write('PASS cancel during real lamejs encoding, then export again');
+
+      const before = builds.length; let budget = false;
+      try { await Mp3Exporter.createMp3([part('over-budget', 'sine', 30, 512)]); }
+      catch (error) { budget = error.code === 'budget'; }
+      assert(budget && builds.length === before, 'Over-budget project allocated audio nodes');
+      write('PASS export budget rejected before audio allocation');
+      write('ALL CHECKS PASSED');
+    } catch (error) {
+      write('FAIL: ' + error.message); console.error(error);
+    } finally {
+      clearInterval(probe);
+      AudioFactory.buildAudioChain = originalBuild;
+      playbackController.stop(); audioEngine.disposeAll();
+      event.target.disabled = false;
+    }
+  });
+</script>
+</html>

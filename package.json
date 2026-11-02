@@ -4,9 +4,11 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host",
+    "test": "node --test tests/*.test.cjs",
+    "test:browser": "node tests/browser/server.mjs",
+    "dev": "vite",
     "build": "tsc && vite build",
-    "build:desktop": "node -e \"const fs=require('fs'); fs.rmSync('public/pm', {recursive:true, force:true})\" && cross-env OFFLINE_BUILD=true tsc && vite build",
+    "build:desktop": "tsc && vite build --mode desktop",
     "tauri": "tauri",
     "preview": "vite preview",
     "predeploy": "npm run build",

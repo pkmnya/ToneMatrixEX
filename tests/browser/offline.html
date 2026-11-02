@@ -1,0 +1,7 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Production offline browser checks</title>
+<h1>Production offline browser checks</h1>
+<p>Prepare online, stop the local production server, then run offline checks. The app uses its actual built JS and CSP.</p>
+<button id="prepare">Prepare online</button><button id="offline" disabled>Check with server stopped</button>
+<button id="export" disabled>Open offline app to export</button><pre id="results">Ready</pre>
+<iframe id="app-frame" src="__APP_BASE__" data-base="__APP_BASE__" style="width:100%;height:650px" title="Actual production app"></iframe>
+<script src="/__checks/offline.js" defer></script></html>
