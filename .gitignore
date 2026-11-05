@@ -12,6 +12,10 @@ dist
 dist-ssr
 *.local
 
+# Local documentation and tests (existing tracked files remain tracked)
+/docs/
+/tests/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
