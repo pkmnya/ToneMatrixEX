@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "tonematrix-audio": {
+      "command": "node",
+      "args": [
+        "./server/mcp.mjs"
+      ]
+    }
+  }
+}

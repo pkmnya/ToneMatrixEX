@@ -42,8 +42,8 @@ export function enhanceProjectCodes(root: Element, buttonLabel: string): void {
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
   for (const node of nodes) {
     const text = node.data;
-    if (!text.includes('TMX_v3|') || text.length > PROJECT_LIMITS.maxCodeLength * 2) continue;
-    const matches = [...text.matchAll(/TMX_v3(?:\|[0-9a-zA-Z.,-]+)+/g)].filter(match => match[0].length <= PROJECT_LIMITS.maxCodeLength);
+    if ((!text.includes('TMX_v3|') && !text.includes('TMX_v4|')) || text.length > PROJECT_LIMITS.maxCodeLength * 2) continue;
+    const matches = [...text.matchAll(/TMX_v[34](?:\|[0-9a-zA-Z.,-]+)+/g)].filter(match => match[0].length <= PROJECT_LIMITS.maxCodeLength);
     if (!matches.length) continue;
     const fragment = document.createDocumentFragment();
     let offset = 0;

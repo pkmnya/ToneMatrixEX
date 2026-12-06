@@ -3,8 +3,8 @@
 // ============================================================
 
 export type NoteRange = 'pentatonic' | 'diatonic' | 'chromatic';
-export type WaveType = 'sine' | 'sawtooth' | 'square' | 'triangle' | 'piano' | 'musicbox';
-export type FxType = 'none' | 'sustain' | 'pingpong' | 'chorus' | 'phaser' | 'tremolo';
+export type WaveType = 'sine' | 'sawtooth' | 'square' | 'triangle' | 'piano' | 'musicbox' | 'noise' | 'drum';
+export type FxType = 'none' | 'sustain' | 'pingpong' | 'chorus' | 'phaser' | 'tremolo' | 'punch' | 'drop' | 'rise';
 
 /** Rows per note range — direct port from C# NoteRange enum */
 export const NOTE_RANGE_ROWS: Record<NoteRange, number> = {
@@ -26,6 +26,8 @@ export interface CompartmentConfig {
   bpm: number;
   /** Whether this compartment participates in relay playback */
   isActive: boolean;
+  /** Whether this compartment plays simultaneously with the preceding compartment's group */
+  isParallel?: boolean;
   waveType: WaveType;
   /** 0.0 – 1.5 */
   volume: number;
@@ -56,4 +58,5 @@ export type AppEvent =
   | { type: 'PLAYBACK_STOPPED' }
   | { type: 'PLAYBACK_COLUMN_CHANGED';   compartmentId: string; column: number }
   | { type: 'RELAY_SWITCHED';            fromId: string | null; toId: string }
+  | { type: 'ACTIVE_GROUP_CHANGED';      activeIds: string[] }
   | { type: 'PROJECT_LOADED' };

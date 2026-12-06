@@ -259,6 +259,10 @@ html, body {
   opacity: 0.5;
 }
 .comp--inactive .comp-canvas { filter: grayscale(0.7); }
+.comp-row--disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
 
 /* Canvas area */
 .comp-canvas-wrap {

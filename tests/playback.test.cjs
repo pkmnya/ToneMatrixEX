@@ -180,3 +180,71 @@ test('live zero volume reaches exact zero gain and can be restored', () => {
   engine.playColumn('A', [[true]], 0, 'pentatonic', 1, .0375);
   assert.equal(notes[0][1], .0375);
 });
+
+const parallelComp = (id, width, bpm, isParallel, isActive = true) => ({
+  ...compartment(id, width, bpm, isActive),
+  config: { ...compartment(id, width, bpm, isActive).config, isParallel },
+});
+
+test('parallel groups play independently at own BPMs, wait for slowest teammate, then advance and loop', async () => {
+  // P1: 2 cols @ 120 BPM (0.250s), P2: 2 cols @ 240 BPM (0.125s), P3: 1 col @ 60 BPM (0.250s), P4: 1 col @ 120 BPM (0.125s)
+  const h = harness([
+    parallelComp('P1', 2, 120, false),
+    parallelComp('P2', 2, 240, true),
+    parallelComp('P3', 1, 60, true),
+    parallelComp('P4', 1, 120, false),
+  ]);
+  await h.controller.start();
+  assert.equal(h.transport.bpm.value, 240);
+
+  // Tick every 0.0625s (16n @ 240 BPM) from 0 to 0.375s
+  for (let i = 0; i < 7; i++) h.tick(i * 0.0625);
+
+  const summary = h.plays.map(p => `${p.id}${p.col}@${p.time.toFixed(4)}`);
+  assert.deepEqual(summary, [
+    'P10@0.0000',
+    'P20@0.0000',
+    'P30@0.0000',
+    'P21@0.0625',
+    'P11@0.1250',
+    // P2 & P3 done; waiting for P1 (ends at 0.2500) -> P4 enters at 0.2500 -> loops back to block 1 at 0.3750
+    'P40@0.2500',
+    'P10@0.3750',
+    'P20@0.3750',
+    'P30@0.3750',
+  ]);
+
+  // Verify Draw cursor progression across barrier & waiting state
+  const seenStates = [];
+  while (h.draws.length) {
+    const d = h.draws.shift();
+    d.fn();
+    seenStates.push({
+      time: Number(d.time.toFixed(4)),
+      active: [...h.store.activeCompartmentIds],
+      p2Col: h.store.getState('P2').currentColumn,
+    });
+  }
+  const at00625 = seenStates.find(s => s.time === 0.0625);
+  assert.deepEqual(at00625.active, ['P1', 'P2', 'P3']);
+  assert.equal(at00625.p2Col, 1);
+  const at0125 = seenStates.filter(s => s.time === 0.125).at(-1);
+  assert.equal(at0125.p2Col, -1, 'P2 resets its column while waiting for P1 & P3');
+  const at0250 = seenStates.filter(s => s.time === 0.25).at(-1);
+  assert.deepEqual(at0250.active, ['P4']);
+  const at0375 = seenStates.filter(s => s.time === 0.375).at(-1);
+  assert.deepEqual(at0375.active, ['P1', 'P2', 'P3']);
+});
+
+test('deactivating a middle parallel compartment keeps the rest of its group parallel', async () => {
+  const h = harness([
+    parallelComp('P1', 1, 120, false, true),
+    parallelComp('P2', 1, 120, true, false),
+    parallelComp('P3', 1, 120, true, true),
+  ]);
+  await h.controller.start();
+  h.tick(0);
+  assert.deepEqual(h.plays.map(p => p.id), ['P1', 'P3']);
+  h.flush();
+  assert.deepEqual(h.store.activeCompartmentIds, ['P1', 'P3']);
+});

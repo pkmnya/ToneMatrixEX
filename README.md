@@ -11,17 +11,17 @@
 </div>
 
 > 一个受 André Michelle 的 **ToneMatrix** 启发的 Web Grid Sequencer。
-> 既可以随手玩旋律，也可以作为 Suno、Udio 等 AI 音乐工具的 Motif Generator。
+> 既可以随手玩旋律、作为 Suno / Udio 等 AI 音乐工具的 Motif Generator，也可以通过内置 **MCP Server / CLI / HTTP API** 让 AI Agent 直接生成游戏音效与 `TMX_v4` 多轨并行编曲。
 
 ---
 
 ## 关于项目
 
-ToneMatrixEX 最初只是想复刻 ToneMatrix 那种「点几下就能听到旋律」的乐趣，但后来慢慢演变成了一个更适合现代 AI 音乐创作的小工具。
+ToneMatrixEX 最初只是想复刻 ToneMatrix 那种「点几下就能听到旋律」的乐趣，但后来慢慢演变成了一个更适合现代 AI 音乐创作与独立游戏音频工作流的小工具。
 
-很多时候，直接给 AI 输入 Prompt，旋律和节奏都会比较随机。如果先用 ToneMatrixEX 快速画出一个简单的 Motif，再导出音频作为参考输入，就能给 AI 一个更明确的节奏和旋律方向。
+很多时候，直接给 AI 输入 Prompt，旋律和节奏都会比较随机。如果先用 ToneMatrixEX 快速画出一个简单的 Motif，再导出音频作为参考输入，就能给 AI 一个更明确的节奏和旋律方向；反之，如今也可以借助 Gemini 等多模态模型听辨音频 + DSP 辅助分析，反写出可直接编辑与渲染的 `TMX_v4` 多轨工程。
 
-它不是 DAW，也不是专业编曲软件，而是一个适合快速记录灵感、生成旋律种子的工具。
+它不是 DAW，也不是专业编曲软件，而是一个适合快速记录灵感、生成旋律种子、以及与 AI Agent 协同合成复古/电子音频的轻量级工作台。
 
 > 本项目部分代码在 Gemini 的辅助下完成。
 
@@ -29,29 +29,53 @@ ToneMatrixEX 最初只是想复刻 ToneMatrix 那种「点几下就能听到旋�
 
 ## 功能
 
-* 🎵 基于 **Tone.js**，拥有稳定的音频调度和多种合成器音色
-* 💾 内置 **MP3 导出**（lamejs），方便直接用于 AI 工作流
+* 🎵 基于 **Tone.js** 的多区块网格步进器，支持 `pentatonic` / `diatonic` / `chromatic` 三种音域、8 种音色（`sine` / `sawtooth` / `square` / `triangle` / `piano` / `musicbox` / `noise` / `drum`）与多种效果器（`sustain` / `pingpong` / `chorus` / `phaser` / `tremolo` / `punch` / `drop` / `rise`）
+* 🔀 **`TMX_v4` 多轨并行编排（`isParallel`）**：支持每个区块独立 BPM 与时值宽度；在 Relay（接力）模式下可让多个区块作为并行声部同步齐奏，待组内全部完成后切换至下一段落
+* 🤖 **AI Agent 本地音频接口（MCP / CLI / HTTP）**：内置 stdio MCP Server（`npm run mcp`）、CLI 渲染器（`npm run render`）与本地 HTTP API（`npm run api`），提供 `list_audio_capabilities`、`encode_tmx`、`decode_tmx`、`render_sfx`、`render_bgm` 等能力，可直接输出本地 `.wav` / `.mp3`
+* 💾 内置 **MP3 导出**（lamejs）并自动在 ID3 标签中写入 `TMX_v3` / `TMX_v4` 工程字符串，方便分享、复现与二次编辑
 * 💬 集成 **Waline 评论系统**，方便交流和分享作品
-* ⚡ 使用 **Vite + TypeScript** 构建，开发体验简单流畅
+* ⚡ 使用 **Vite + TypeScript** 构建（亦提供 `build:desktop` 离线桌面构建流程）
+
+---
+
+## 🎧 实战案例：Gemini 听歌扒谱 + DSP 翻奏《蝶恋》（原曲 vs ToneMatrixEX Cover）
+
+除了“先画 Motif 再交给 Suno 扩写”，我们也在项目中验证了反向工作流：用 **Gemini 多模态听辨 + DSP 频谱/节拍特征分析** 对一首 Suno AI 生成的原曲《蝶恋》进行分段扒谱，将主旋律、织体琶音、低音与打击乐编译为 **24 个区块、多轨 `TMX_v4` 并行分组** 工程，再通过 ToneMatrixEX 本地 MCP (`render_bgm`) 直接渲染输出为纯合成器翻奏版！
+
+| 版本 | 说明 | 仓库直链 / GitHub Pages 试听 |
+| :--- | :--- | :--- |
+| **原曲（Suno AI）** | `pkm - 蝶恋`（约 153 秒） | [dielian-suno-original.mp3](./public/examples/dielian-suno-original.mp3) · [在线文件](https://pkmnya.github.io/ToneMatrixEX/examples/dielian-suno-original.mp3) |
+| **ToneMatrixEX 翻奏（Gemini + DSP -> `TMX_v4`）** | 24 区块多声部并行（`sawtooth` / `piano` / `musicbox` / `triangle` / `drum` / `noise`），约 130 秒 | [dielian-gemini-cover.mp3](./public/examples/dielian-gemini-cover.mp3) · [在线文件](https://pkmnya.github.io/ToneMatrixEX/examples/dielian-gemini-cover.mp3) |
+| **`TMX_v4` 工程源码** | 可直接复制导入 ToneMatrixEX 网页端二次编辑与播放 | [dielian-gemini-cover.tmx.txt](./public/examples/dielian-gemini-cover.tmx.txt) |
+
+### 🎬 视频试听对比（GitHub 在线播放）
+
+**1. 原曲（Suno AI · `pkm - 蝶恋`）**
+
+https://github.com/user-attachments/assets/9d5afab9-3ebf-4a84-ac47-0da439b9a1fb
+
+**2. ToneMatrixEX 网页实录翻奏（Gemini + DSP -> `TMX_v4`）**
+
+https://github.com/user-attachments/assets/95e9e387-d080-4371-8e88-8e69f306f9ac
+
+<details>
+<summary>📋 点击展开《蝶恋》ToneMatrixEX 完整 <code>TMX_v4</code> 工程码（可直接复制导入网页端）</summary>
+
+```text
+TMX_v4|1,60,1,64,4,0.90,720,8,0,000000000000001000000000004000000000008000000000000000000000000000010000000000000000040000010000008000000000000000010000008000004000000000008000000000000000000000000000010000008000000000000000001000000000000000000000000000000000000800001000000000000000004000000000008000000000004000002000000800000000000000000000000000000000000000002000000000000000000800000000000000000000000000000000|1,60,0,64,4,0.55,720,8,1,0001000400100020002000200010000400010004001000200020001000040020000100020008001000200010000800020001000200080020001000080002001000010001000400080010000800040001000100010004001000080004000100080001000200080020004000200008000200010002000800200040000000000000|1,60,1,112,3,0.72,720,8,0,000000000000001000000000004000000000008000000000000000000000000000010000000000000000040000010000008000000000000000010000008000004000000000008000000000000000000000000000010000008000000000000000001000000000000000000000000000000000000800001000000000000000004000000000008000000000004000002000000800000000000000000000000000000000000080000000000100000000000000000000000200000000000000001000001000000000000000000000000000000000000800000000000800000000000100000000000800000000000400000000000200000000000800000000004000000000008000000000010000000000000200000000000000000000000200000400000400000000000000000000000100000000000400000000001000000000000800000000001000000000008000004000|1,60,0,112,4,0.58,720,8,1,0001000400100020002000200010000400010004001000200020001000040020000100020008001000200010000800020001000200080020001000080002001000010001000400080010000800040001000100010004001000080004000100080001000200080010002000100008000200010002000800200010000800020010000100010004001000200010000400010001000200080020004000200008000200010008002000800008000400010001000100040010002000800020001000040002001000400080001000040002000100010001000400100001000200080020|1,60,0,112,3,0.65,720,8,1,0001000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000000010000000000000001000000000000|1,60,1,16,3,0.74,720,8,0,002000000000004000000000008000000000000000000000002000000000000000000000008000000000000800000000|1,60,0,16,4,0.60,720,8,1,0001000200080020004000200008000200010002000800400020000800020020|1,60,0,16,3,0.70,720,8,1,0001000000000000000000000000000000010000000000000000000000010000|1,60,0,16,7,0.75,720,3,1,0000000000000000000000000000000000010000000200000002000200020003|1,60,1,64,3,0.72,720,2,0,000000000000001000000000004000000000008000000000000000000000000000010000000000000000040000010000008000000000000000010000008000004000000000008000000000000000000000000000010000008000000000000000001000000000000000000000000000000000000800001000000000000000004000000000008000000000004000002000002000000000000000000000000800000000000000000000002000000000000000000000000800000000001000000000|1,60,0,64,4,0.56,720,8,1,0001000400100020002000200010000400010004001000200020001000040020000100020008001000200010000800020001000200080020001000080002001000010001000400080010000800040001000100010004001000080004000100080001000200080020004000200008000200010002000800200040000000000000|1,60,0,64,3,0.78,720,8,1,0001000000000000000000000000000100000000000100000000000000000000000100000000000000000000000000010000000000010000000000000000000000010000000000000000000000000001000000000001000000000000000000000001000000000000000000000000000100000000000100000000000000000000|1,60,0,64,7,0.80,720,3,1,0001000000000000000200000000000100000000000100000002000000000000000100000000000000020000000000010000000100010000000200000000000000010000000000000002000000000001000000000001000000020000000000000001000000000000000200000000000100000001000100000002000000000000|1,60,1,64,3,0.74,720,2,0,001000000000000000000000000000000000000800001000000000000000000000000000000800000000000000000000008000000000000000004000000000002000000000004000001000000000000000000000000080000000000100000000000400000000000000000000000000000000000000000100000020000000000400000000000800000000001000000000002000000000000000000800000000002000000000004000008000000000000000000000000000000000002000000000|1,60,0,64,4,0.58,720,8,1,0001000100040010002000100004000100010002000800200040002000080002000100010001000400080004000100010001000100010001000400010001000100010001000200040004000400020001000100010002000400040002000100040001000200080020004000200008000200010002000800400020000800020020|1,60,0,64,3,0.80,720,8,1,0001000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000000010000000000000000000000000000|1,60,0,64,7,0.82,720,3,1,0001000000000000000200000000000100000000000100000002000000000000000100000000000000020000000000010000000100010000000200000000000000010000000000000002000000000001000000000001000000020000000000000001000000000000000200000000000100000001000100000002000200020003|1,60,1,128,3,0.78,720,2,0,004000000000000800004000000000000000008000010000008000000000000800000000000000000000000000000000008000000000002000000000000000000000000000000000000000000000000000000000000800000000004000010000020000000000000000000000010000000000008000000000001000000000000000000000010000000000008000004000004000000000001000000000000000000000002000001000000000000000000800000000000000000000000400000200000800000000000000004000000000000000008000010000000000000000000800000000000000000000000000010000008000000000002000000000000000000000000000000000000000000000000000000000000800000000004000010000001000000000000000020000000400000000010000000000001000000000000000000000008000004000008000000000008000002000001000001000002000000000000000004000001000000000000000010000000000000000008000000000|1,60,0,128,4,0.62,720,8,1,00010001000100020004000200010001000100010001000400020001000100020001000100040008000800080004000100010001000400080008000400010008000100010002000400040004000200010001000100020004000400020001000400010001000100010004000100010001000100010001000100020001000100010001000100010002000400020001000100010001000100040002000100010002000100010004000800080008000400010001000100040008000800040001000800010001000200040004000400020001000100010002000400040002000100040001000100040010002000100004000100010004001000200080004000200010|1,60,0,128,3,0.85,720,8,1,00010000000000000000000000000001000000000001000000000000000000000001000000000000000000000000000100000000000100000000000000000000000100000000000000000000000000010000000000010000000000000000000000010000000000000000000000000000000100000000000000000000000000000001000000000000000000000000000100000000000100000000000000000000000100000000000000000000000000010000000000010000000000000000000000010000000000000000000000000001000000000001000000000000000000000001000000000000000000000000000000010000000000000000000000000000|1,60,0,128,7,0.85,720,3,1,00010000000000000002000000000001000000000001000000020000000000000001000000000000000200000000000100000001000100000002000000000000000100000000000000020000000000010000000000010000000200000000000000010000000000000002000000000001000000010001000000020000000000000001000000000000000200000000000100000000000100000002000000000000000100000000000000020000000000010000000100010000000200000000000000010000000000000002000000000001000000000001000000020000000000000001000000000000000200000000000100000001000100000002000000000000|1,60,0,128,6,0.24,720,3,1,80000000800000008080000080000000800000008000000080800000800000008000000080000000808000008000000080000000800000008080000080000000800000008000000080800000800000008000000080000000808000008000000080000000800000008080000080000000800000008000000080800000800000008000000080000000808000008000000080000000800000008080000080000000800000008000000080800000800000008000000080000000808000008000000080000000800000008080000080000000800000008000000080800000800000008000000080000000808000008000000080000000800000008080000080000000|1,60,1,48,4,0.85,720,8,0,001000000000000080000000000200000000002000004000001000000000000000000000000000000000000000000000001000000000000000000000004000000000008000000000000000000000010000000000040000000000010000000000008000000000004000000000002000000000000000000000001000000000000000000000000000000000000000000000|1,60,0,48,5,0.45,720,8,1,000100040010002000200020001000040001000400100020002000100004002000010001000400100020001000040001000100020008002000400020000800020005000000100000002000000020000000A50000000000000000000000000000
+```
+
+</details>
 
 ---
 
 ## 一个比较有趣的玩法
 
-我自己比较常用的一种工作流：
+两种常用创作流：
 
 ```
-ToneMatrixEX
-        │
-        ├── 画一个简单 Motif
-        │
-        ├── 导出 MP3
-        │
-        ▼
-Suno / Udio
-        │
-        ▼
-AI 扩展完整编曲
+正向：ToneMatrixEX 画 Motif ──► 导出 MP3 ──► Suno / Udio ──► AI 扩展完整编曲
+反向：任意音频 ──► Gemini 多模态听辨 + DSP 特征提取 ──► ToneMatrixEX MCP (`render_bgm`) ──► TMX_v4 可编辑多轨翻奏
 ```
 
 很多时候，一个只有几秒钟的旋律，就足够成为整首歌的起点。
@@ -66,11 +90,11 @@ AI 扩展完整编曲
 * Synthwave
 * Ambient
 
-虽然底层旋律相同，但 AI 往往会给出截然不同的编曲和氛围。
+虽然底层旋律相同，但 AI 往往会给出截然不同的编曲和氛围；而通过 `TMX_v4` + MCP 工具链，AI Agent 也能直接参与网格编曲、游戏音效合成（`fc_shoot`、`fc_explosion`、`sword_slash` 等内置预设或自定义分层合成）与多轨 BGM 输出。
 
 ---
 
-## 本地开发
+## 本地开发与 AI 音频后端
 
 安装依赖：
 
@@ -84,21 +108,35 @@ npm install
 npm run dev
 ```
 
-构建生产版本：
+运行测试与生产构建：
 
 ```bash
+npm test
 npm run build
+```
+
+启动本地 MCP / HTTP API / CLI 渲染：
+
+```bash
+# Stdio MCP Server（可配置在 .mcp.json 中供 Agent 调用）
+npm run mcp
+
+# 本地 HTTP API（默认监听 127.0.0.1:18790）
+npm run api
+
+# 命令行直接渲染 .wav / .mp3
+npm run render -- --preset fc_shoot --out out.wav
 ```
 
 ---
 
 ## 技术栈
 
-* Vite
-* TypeScript
+* Vite + TypeScript
 * Tone.js
 * lamejs
 * Waline
+* Node.js Stdio MCP / CLI / HTTP API（Headless Web Audio 渲染）
 
 ---
 
@@ -118,7 +156,7 @@ npm run build
 [🇨🇳 返回中文版本](#tonematrixex-)
 
 > A Web Grid Sequencer inspired by André Michelle's **ToneMatrix**.
-> It can be used both to casually play with melodies, and as a Motif Generator for AI music tools like Suno and Udio.
+> Use it casually to sketch melodies, as a Motif Generator for AI music tools like Suno and Udio, or connect AI Agents via the built-in **MCP Server / CLI / HTTP API** to synthesize game SFX and multi-track `TMX_v4` arrangements directly.
 
 ### [👉 Click here to Play Online 👈](https://pkmnya.github.io/ToneMatrixEX/)
 
@@ -126,11 +164,11 @@ npm run build
 
 ## About The Project
 
-Initially, ToneMatrixEX was just meant to recreate the fun of ToneMatrix where you "hear a melody with just a few clicks." However, it slowly evolved into a handy tool that is more suited for modern AI music creation.
+Initially, ToneMatrixEX was meant to recreate the simple joy of ToneMatrix where you "hear a melody with just a few clicks." Over time it evolved into a lightweight workbench suited for modern AI music workflows and indie game audio.
 
-Often, feeding text prompts directly into AI results in rather random melodies and rhythms. If you first use ToneMatrixEX to quickly draw a simple Motif and export the audio as a reference input, you can provide the AI with a much clearer rhythmic and melodic direction.
+Often, feeding text prompts directly into AI results in random melodies and rhythms. Sketching a simple Motif in ToneMatrixEX and exporting MP3 audio as a reference gives the AI clear rhythmic and melodic direction. Going the other direction, multimodal models like Gemini paired with DSP analysis can listen to a song and transcribe it straight back into editable `TMX_v4` multi-track grids.
 
-It is not a DAW, nor is it professional arrangement software. Rather, it is a tool suitable for quickly recording inspirations and generating melody seeds.
+It is not a DAW or professional arrangement suite—it is a fast playground for recording inspiration, building melody seeds, and collaborating with AI agents on chiptune/ambient/game audio.
 
 > Parts of this project were written with the assistance of Gemini.
 
@@ -138,48 +176,51 @@ It is not a DAW, nor is it professional arrangement software. Rather, it is a to
 
 ## Features
 
-* 🎵 Built on **Tone.js** with stable audio scheduling and diverse synthesizer patches.
-* 💾 Built-in **MP3 Export** (lamejs), convenient for direct use in AI workflows.
-* 💬 Integrated **Waline commenting system** for easy communication and sharing of creations.
-* ⚡ Built with **Vite + TypeScript** for a smooth and simple development experience.
+* 🎵 Multi-compartment **Tone.js** grid sequencer with independent BPM per block, `pentatonic` / `diatonic` / `chromatic` note ranges, 8 timbres (`sine` / `sawtooth` / `square` / `triangle` / `piano` / `musicbox` / `noise` / `drum`), and post-FX (`sustain` / `pingpong` / `chorus` / `phaser` / `tremolo` / `punch` / `drop` / `rise`).
+* 🔀 **`TMX_v4` Parallel Grouping (`isParallel`)**: Run multiple compartments simultaneously in Relay mode at their own BPMs and widths until all members of the parallel group finish, or export all tracks layered together.
+* 🤖 **Local AI Audio Backend (MCP / CLI / HTTP)**: Includes a stdio MCP server (`npm run mcp`), CLI renderer (`npm run render`), and local HTTP API (`npm run api`) exposing `list_audio_capabilities`, `encode_tmx`, `decode_tmx`, `render_sfx`, and `render_bgm` to render local `.wav` and `.mp3` files.
+* 💾 Built-in **MP3 Export** (lamejs) embedding `TMX_v3` / `TMX_v4` project codes inside ID3 tags for effortless sharing and re-importing.
+* 💬 Integrated **Waline** commenting system for sharing and discussing creations.
+* ⚡ Built with **Vite + TypeScript** (plus `build:desktop` offline bundle support).
 
 ---
 
-## A Rather Interesting Way to Play
+## 🎧 Showcase: Gemini Multimodal Transcription + DSP Cover (*DieLian* / 《蝶恋》)
 
-A workflow that I personally use quite often:
+To test the reverse AI workflow, we fed a Suno AI original track (*DieLian*) into Gemini multimodal audio listening paired with DSP feature extraction, transcribed its intro, verses, choruses, bridge, and outro into a **24-compartment `TMX_v4` parallel arrangement**, and rendered the synthesizer cover directly via ToneMatrixEX MCP (`render_bgm`).
 
-```
-ToneMatrixEX
-        │
-        ├── Draw a simple Motif
-        │
-        ├── Export MP3
-        │
-        ▼
-Suno / Udio
-        │
-        ▼
-AI expands into full arrangement
-```
+| Track | Description | Repository / GitHub Pages Links |
+| :--- | :--- | :--- |
+| **Original (Suno AI)** | `pkm - 蝶恋` (~153s) | [dielian-suno-original.mp3](./public/examples/dielian-suno-original.mp3) · [Hosted file](https://pkmnya.github.io/ToneMatrixEX/examples/dielian-suno-original.mp3) |
+| **ToneMatrixEX Cover (Gemini + DSP -> `TMX_v4`)** | 24-compartment parallel arrangement (`sawtooth` / `piano` / `musicbox` / `triangle` / `drum` / `noise`), ~130s | [dielian-gemini-cover.mp3](./public/examples/dielian-gemini-cover.mp3) · [Hosted file](https://pkmnya.github.io/ToneMatrixEX/examples/dielian-gemini-cover.mp3) |
+| **`TMX_v4` Project Code** | Import directly into the ToneMatrixEX web UI for inspection & remixing | [dielian-gemini-cover.tmx.txt](./public/examples/dielian-gemini-cover.tmx.txt) |
 
-Many times, a melody of just a few seconds is enough to serve as the starting point for an entire song.
+### 🎬 Video Comparison (Inline GitHub Playback)
 
-Different Prompts can evolve the exact same Motif into completely different styles, for example:
+**1. Original (Suno AI · `pkm - DieLian`)**
 
-* EDM / Future Bass
-* Kawaii Bass
-* Lo-fi Hip Hop
-* Cinematic Horror
-* Epic Orchestral
-* Synthwave
-* Ambient
+https://github.com/user-attachments/assets/9d5afab9-3ebf-4a84-ac47-0da439b9a1fb
 
-Even though the underlying melody is the same, the AI will often provide drastically different arrangements and atmospheres.
+**2. ToneMatrixEX Live Sequencer Cover (Gemini + DSP -> `TMX_v4`)**
+
+https://github.com/user-attachments/assets/95e9e387-d080-4371-8e88-8e69f306f9ac
+
+> You can also download the MP3 tracks above or copy the full `TMX_v4` project string from the collapsible block in the Chinese section above into the online sequencer.
 
 ---
 
-## Local Development
+## Workflows
+
+```
+Forward: ToneMatrixEX Motif ──► Export MP3 ──► Suno / Udio ──► Full AI Arrangement
+Reverse: Audio Track ──► Gemini Multimodal + DSP ──► ToneMatrixEX MCP (render_bgm) ──► Editable TMX_v4 Cover
+```
+
+A few seconds of melody are often enough to anchor an entire song. Different prompts transform the same Motif into EDM / Future Bass, Kawaii Bass, Lo-fi Hip Hop, Cinematic Horror, Epic Orchestral, Synthwave, or Ambient—while the `TMX_v4` + MCP toolchain lets AI agents generate retro SFX (`fc_shoot`, `fc_explosion`, `sword_slash`, custom layered synth) and multi-track BGM locally.
+
+---
+
+## Local Development & AI Audio Backend
 
 Install dependencies:
 
@@ -193,21 +234,35 @@ Start the development server:
 npm run dev
 ```
 
-Build for production:
+Run tests and production build:
 
 ```bash
+npm test
 npm run build
+```
+
+Run local MCP / HTTP API / CLI rendering:
+
+```bash
+# Stdio MCP Server (configured in .mcp.json)
+npm run mcp
+
+# Local HTTP API (default 127.0.0.1:18790)
+npm run api
+
+# One-shot CLI synthesis to .wav / .mp3
+npm run render -- --preset fc_shoot --out out.wav
 ```
 
 ---
 
 ## Tech Stack
 
-* Vite
-* TypeScript
+* Vite + TypeScript
 * Tone.js
 * lamejs
 * Waline
+* Node.js Stdio MCP / CLI / HTTP API (Headless Web Audio rendering)
 
 ---
 

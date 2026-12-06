@@ -34,6 +34,7 @@ function makeDefaultConfig(index: number): CompartmentConfig {
     noteRange: 'pentatonic',
     bpm: 120,
     isActive: true,
+    isParallel: false,
     waveType: 'sine',
     volume: 0.8,
     panelWidth: 720,
@@ -47,7 +48,7 @@ export class AppStore {
 
   // Playback state
   private _isPlaying = false;
-  private _activeCompartmentId: string | null = null;
+  private _activeCompartmentIds: string[] = [];
 
   constructor() {
     // Start with one default compartment
@@ -58,7 +59,8 @@ export class AppStore {
   // ---- Accessors ----
 
   get isPlaying(): boolean { return this._isPlaying; }
-  get activeCompartmentId(): string | null { return this._activeCompartmentId; }
+  get activeCompartmentId(): string | null { return this._activeCompartmentIds[0] ?? null; }
+  get activeCompartmentIds(): readonly string[] { return this._activeCompartmentIds; }
 
   getAll(): readonly CompartmentState[] { return this._compartments; }
 
@@ -121,9 +123,7 @@ export class AppStore {
   removeCompartment(id: string): void {
     if (this._compartments.length <= 1) return;
     this._compartments = this._compartments.filter(c => c.config.id !== id);
-    if (this._activeCompartmentId === id) {
-      this._activeCompartmentId = null;
-    }
+    this._activeCompartmentIds = this._activeCompartmentIds.filter(activeId => activeId !== id);
     this.emit({ type: 'COMPARTMENT_REMOVED', compartmentId: id });
   }
 
@@ -138,6 +138,7 @@ export class AppStore {
     newConfig.fxType = src.config.fxType;
     newConfig.volume = src.config.volume;
     newConfig.isActive = src.config.isActive;
+    newConfig.isParallel = Boolean(src.config.isParallel);
     if (!this._fitsBudget(newConfig)) return '';
     this._addCompartmentInternal(newConfig);
     // Copy grid data
@@ -247,9 +248,21 @@ export class AppStore {
   }
 
   setActiveCompartment(id: string | null): void {
-    const fromId = this._activeCompartmentId;
-    this._activeCompartmentId = id;
-    if (id && fromId !== id) this.emit({ type: 'RELAY_SWITCHED', fromId, toId: id });
+    this.setActiveCompartments(id ? [id] : []);
+  }
+
+  setActiveCompartments(ids: readonly string[]): void {
+    const prevFirst = this._activeCompartmentIds[0] ?? null;
+    const prev = this._activeCompartmentIds;
+    const next = [...ids];
+    const changed = next.length !== prev.length || next.some((v, i) => v !== prev[i]);
+    this._activeCompartmentIds = next;
+    if (next.length > 0 && prevFirst !== next[0]) {
+      this.emit({ type: 'RELAY_SWITCHED', fromId: prevFirst, toId: next[0] });
+    }
+    if (changed) {
+      this.emit({ type: 'ACTIVE_GROUP_CHANGED', activeIds: next });
+    }
   }
 
   // ---- Project load/save ----
@@ -257,7 +270,7 @@ export class AppStore {
   loadProject(compartments: CompartmentState[]): void {
     this._compartments = compartments;
     this._isPlaying = false;
-    this._activeCompartmentId = null;
+    this._activeCompartmentIds = [];
     this.emit({ type: 'PROJECT_LOADED' });
   }
 

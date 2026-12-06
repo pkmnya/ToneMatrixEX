@@ -68,7 +68,7 @@ export class ProjectId3 {
         if (text.slice(0, separator) === DESCRIPTION) {
           if (result !== null) return null;
           const code = text.slice(separator + 1).replace(/^\ufeff/, '').replace(/\0+$/, '');
-          if (!code.startsWith('TMX_v3|') || code.length > PROJECT_LIMITS.maxCodeLength || !/^[\x20-\x7e]+$/.test(code)) return null;
+          if ((!code.startsWith('TMX_v3|') && !code.startsWith('TMX_v4|')) || code.length > PROJECT_LIMITS.maxCodeLength || !/^[\x20-\x7e]+$/.test(code)) return null;
           result = code;
         }
       }

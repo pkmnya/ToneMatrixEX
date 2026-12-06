@@ -57,6 +57,9 @@
     "panel": {
       "dragTitle": "拖动调整宽度",
       "active": "激活",
+      "parallel": "并行",
+      "parallelHint": "与前一个隔间同时播放，整组全部分别到末尾后再跳至下一组",
+      "parallelFirstHint": "首个隔间作为起始组，从第2个隔间起可开启并行",
       "columns": "列数",
       "scale": "音阶",
       "wave": "音色",
@@ -83,12 +86,17 @@
       "triangle": "三角波",
       "piano": "钢琴",
       "musicbox": "八音盒",
+      "noise": "白噪声 (Noise)",
+      "drum": "电子鼓 (Drum)",
       "none": "无 (None)",
       "sustain": "延音 (Sustain)",
       "pingpong": "回声 (PingPong)",
       "chorus": "合唱 (Chorus)",
       "phaser": "相位偏移 (Phaser)",
-      "tremolo": "颤音切片 (Tremolo)"
+      "tremolo": "颤音切片 (Tremolo)",
+      "punch": "短促冲击 (Punch)",
+      "drop": "降调滑音 (Drop)",
+      "rise": "升调滑音 (Rise)"
     }
   },
   "en": {
@@ -149,6 +157,9 @@
     "panel": {
       "dragTitle": "Drag to resize",
       "active": "Active",
+      "parallel": "Parallel",
+      "parallelHint": "Play together with the previous compartment until all finish before advancing",
+      "parallelFirstHint": "First compartment starts the sequence; enable Parallel from #2 onward",
       "columns": "Cols",
       "scale": "Scale",
       "wave": "Wave",
@@ -175,12 +186,17 @@
       "triangle": "Triangle",
       "piano": "Piano",
       "musicbox": "Music Box",
+      "noise": "White Noise",
+      "drum": "8-bit Drum",
       "none": "None",
       "sustain": "Sustain",
       "pingpong": "Echo (PingPong)",
       "chorus": "Chorus",
       "phaser": "Phaser",
-      "tremolo": "Tremolo"
+      "tremolo": "Tremolo",
+      "punch": "Punchy (Short)",
+      "drop": "Pitch Drop",
+      "rise": "Pitch Rise"
     }
   }
 }

@@ -1,0 +1,3 @@
+[mcp_servers.tonematrix-audio]
+command = "node"
+args = ["./server/mcp.mjs"]

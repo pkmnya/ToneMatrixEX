@@ -1,5 +1,5 @@
 import * as Tone from 'tone';
-import type { CompartmentConfig, WaveType } from '../core/types';
+import type { CompartmentConfig, FxType, WaveType } from '../core/types';
 
 const ADSR_DEFAULTS = {
   attack: 0.002,
@@ -8,13 +8,174 @@ const ADSR_DEFAULTS = {
   release: 0.5,
 };
 
-function _waveTypeToTone(wave: WaveType): string {
-  if (wave === 'piano' || wave === 'musicbox') return 'sine';
-  return wave;
+function _waveTypeToTone(wave: WaveType): 'sine' | 'sawtooth' | 'square' | 'triangle' {
+  if (wave === 'sine' || wave === 'sawtooth' || wave === 'square' || wave === 'triangle') return wave;
+  return 'sine';
 }
 
+export class MatrixSynthAdapter {
+  readonly context: Tone.BaseContext;
+  private readonly _output: Tone.Gain;
+  private readonly _waveType: WaveType;
+  private readonly _fxType: FxType;
+  private readonly _active = new Set<() => void>();
+  private _noiseBuffer: AudioBuffer | null = null;
+  private _disposed = false;
+
+  constructor(context: Tone.BaseContext, waveType: WaveType, fxType: FxType) {
+    this.context = context;
+    this._waveType = waveType;
+    this._fxType = fxType;
+    this._output = new Tone.Gain({ context, gain: 1 });
+  }
+
+  connect(destination: Tone.InputNode): this {
+    this._output.connect(destination);
+    return this;
+  }
+
+  chain(...nodes: Tone.InputNode[]): this {
+    this._output.chain(...nodes);
+    return this;
+  }
+
+  triggerAttackRelease(
+    notes: Tone.Unit.Frequency | Tone.Unit.Frequency[],
+    duration: Tone.Unit.Time,
+    time?: Tone.Unit.Time,
+    velocity: number = 1,
+  ): void {
+    if (this._disposed) return;
+    const list = Array.isArray(notes) ? notes : [notes];
+    if (!list.length) return;
+
+    const raw = this.context.rawContext as AudioContext | OfflineAudioContext;
+    const start = time !== undefined ? Math.max(0, new Tone.TimeClass(this.context, time).toSeconds()) : raw.currentTime;
+    const baseDur = Math.max(0.02, new Tone.TimeClass(this.context, duration).toSeconds());
+    const vel = Math.max(0.02, Math.min(1.5, velocity));
+
+    for (const item of list) {
+      const freq = typeof item === 'number' ? item : new Tone.FrequencyClass(this.context, item).toFrequency();
+      if (!Number.isFinite(freq) || freq <= 0) continue;
+      this._triggerVoice(raw, freq, start, baseDur, vel);
+    }
+  }
+
+  private _getNoiseBuffer(raw: BaseAudioContext): AudioBuffer {
+    if (this._noiseBuffer && this._noiseBuffer.sampleRate === raw.sampleRate) {
+      return this._noiseBuffer;
+    }
+    const len = Math.max(1, Math.ceil(raw.sampleRate * 1.5));
+    const buffer = raw.createBuffer(1, len, raw.sampleRate);
+    const data = buffer.getChannelData(0);
+    let seed = 0x2468ace1;
+    for (let i = 0; i < len; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      data[i] = (seed / 0xffffffff) * 2 - 1;
+    }
+    this._noiseBuffer = buffer;
+    return buffer;
+  }
+
+  private _triggerVoice(raw: BaseAudioContext, freq: number, start: number, baseDur: number, vel: number): void {
+    const isPunch = this._fxType === 'punch';
+    const isSustain = this._fxType === 'sustain';
+    const bodyDur = isPunch ? Math.min(baseDur, 0.065) : baseDur;
+    const release = isPunch ? 0.025 : isSustain ? 1.5 : this._waveType === 'noise' || this._waveType === 'drum' ? 0.1 : 0.14;
+    const stopAt = start + bodyDur + release + 0.02;
+
+    const gain = raw.createGain();
+    const peakGain = Math.min(1.2, vel * (this._waveType === 'noise' ? 0.55 : 0.75));
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(peakGain, start + 0.003);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0001, peakGain * (isPunch ? 0.03 : 0.12)), Math.max(start + 0.01, start + bodyDur));
+    gain.gain.linearRampToValueAtTime(0.0001, start + bodyDur + release);
+    Tone.connect(gain, this._output);
+
+    let source: AudioBufferSourceNode | OscillatorNode;
+    let cleanupNode: AudioNode = gain;
+
+    if (this._waveType === 'noise') {
+      const noise = raw.createBufferSource();
+      noise.buffer = this._getNoiseBuffer(raw);
+      noise.loop = true;
+
+      const filter = raw.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.setValueAtTime(1.5, start);
+      const center = Math.min(9000, Math.max(180, freq * 2.2));
+      if (this._fxType === 'drop') {
+        filter.frequency.setValueAtTime(Math.min(10000, center * 2.2), start);
+        filter.frequency.exponentialRampToValueAtTime(Math.max(120, center * 0.3), start + bodyDur);
+      } else if (this._fxType === 'rise') {
+        filter.frequency.setValueAtTime(Math.max(120, center * 0.35), start);
+        filter.frequency.exponentialRampToValueAtTime(Math.min(10000, center * 2.2), start + bodyDur);
+      } else {
+        filter.frequency.setValueAtTime(center, start);
+      }
+      noise.connect(filter);
+      filter.connect(gain);
+      source = noise;
+      cleanupNode = filter;
+    } else {
+      const osc = raw.createOscillator();
+      osc.type = this._waveType === 'drum' ? (freq < 400 ? 'triangle' : 'sine') : _waveTypeToTone(this._waveType);
+
+      if (this._waveType === 'drum') {
+        const f0 = this._fxType === 'rise' ? Math.max(40, freq * 0.5) : Math.min(4000, freq * 2.2);
+        const f1 = this._fxType === 'rise' ? Math.min(4000, freq * 2.0) : Math.max(32, freq * 0.24);
+        osc.frequency.setValueAtTime(f0, start);
+        osc.frequency.exponentialRampToValueAtTime(f1, start + Math.min(0.16, bodyDur + 0.04));
+      } else if (this._fxType === 'drop') {
+        osc.frequency.setValueAtTime(Math.min(6000, freq * 1.7), start);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(35, freq * 0.22), start + Math.min(0.22, bodyDur + 0.06));
+      } else if (this._fxType === 'rise') {
+        osc.frequency.setValueAtTime(Math.max(35, freq * 0.5), start);
+        osc.frequency.exponentialRampToValueAtTime(Math.min(6000, freq * 2.1), start + Math.min(0.22, bodyDur + 0.06));
+      } else {
+        osc.frequency.setValueAtTime(freq, start);
+      }
+      osc.connect(gain);
+      source = osc;
+      cleanupNode = osc;
+    }
+
+    const cancel = () => {
+      try { source.stop(); } catch { /* ignore */ }
+      try { source.disconnect(); } catch { /* ignore */ }
+      try { cleanupNode.disconnect(); } catch { /* ignore */ }
+      try { gain.disconnect(); } catch { /* ignore */ }
+      this._active.delete(cancel);
+    };
+    this._active.add(cancel);
+    source.onended = () => {
+      try { source.disconnect(); } catch { /* ignore */ }
+      try { cleanupNode.disconnect(); } catch { /* ignore */ }
+      try { gain.disconnect(); } catch { /* ignore */ }
+      this._active.delete(cancel);
+    };
+
+    source.start(start);
+    source.stop(stopAt);
+  }
+
+  releaseAll(): void {
+    for (const cancel of Array.from(this._active)) cancel();
+  }
+
+  dispose(): void {
+    if (this._disposed) return;
+    this._disposed = true;
+    this.releaseAll();
+    this._noiseBuffer = null;
+    try { this._output.dispose(); } catch { /* ignore */ }
+  }
+}
+
+export type MatrixSynthNode = Tone.PolySynth | Tone.Sampler | MatrixSynthAdapter;
+
 export interface AudioChain {
-  synthNode: Tone.PolySynth | Tone.Sampler;
+  synthNode: MatrixSynthNode;
   fxNode: Tone.ToneAudioNode | null;
   volNode: Tone.Volume;
   ready: Promise<void>;
@@ -26,7 +187,12 @@ export class AudioFactory {
    * Useful for offline rendering to ensure reverbs and delays are not cut off.
    */
   static calculateTailSeconds(config: CompartmentConfig): number {
-    let tailSeconds = config.waveType === 'piano' || config.waveType === 'musicbox' ? 2.0 : 0.5; // Base tail for natural release
+    let tailSeconds =
+      config.waveType === 'piano' || config.waveType === 'musicbox'
+        ? 2.0
+        : config.fxType === 'punch'
+          ? 0.15
+          : 0.5;
 
     if (config.fxType === 'pingpong') {
       tailSeconds += 4.0;
@@ -45,7 +211,7 @@ export class AudioFactory {
    */
   static buildAudioChain(config: CompartmentConfig, isOffline: boolean = false, context?: Tone.BaseContext): AudioChain {
     const contextOptions = context ? { context } : {};
-    let synthNode: Tone.PolySynth | Tone.Sampler | undefined;
+    let synthNode: MatrixSynthNode | undefined;
     let volNode: Tone.Volume | undefined;
     let fxNode: Tone.ToneAudioNode | null = null;
     let resolveReady!: () => void;
@@ -59,6 +225,7 @@ export class AudioFactory {
 
     try {
       const isSustain = config.fxType === 'sustain';
+      const isPunch = config.fxType === 'punch';
       const baseRelease = config.waveType === 'piano' || config.waveType === 'musicbox' ? 2.0 : ADSR_DEFAULTS.release;
       const sustainRelease = baseRelease + 4.0;
 
@@ -85,15 +252,25 @@ export class AudioFactory {
             C7: `C7.${ext}`,
           },
           baseUrl: import.meta.env.BASE_URL + `samples/${folderName}/`,
-          release: isSustain ? sustainRelease : 2,
+          release: isPunch ? 0.06 : isSustain ? sustainRelease : 2,
         });
+      } else if (
+        config.waveType === 'noise' ||
+        config.waveType === 'drum' ||
+        config.fxType === 'drop' ||
+        config.fxType === 'rise'
+      ) {
+        synthNode = new MatrixSynthAdapter(context ?? Tone.getContext(), config.waveType, config.fxType);
+        resolveReady();
       } else {
         synthNode = new Tone.PolySynth({
           ...contextOptions,
           voice: Tone.Synth,
           options: {
-            oscillator: { type: _waveTypeToTone(config.waveType) as any },
-            envelope: { ...ADSR_DEFAULTS, release: isSustain ? sustainRelease : ADSR_DEFAULTS.release },
+            oscillator: { type: _waveTypeToTone(config.waveType) },
+            envelope: isPunch
+              ? { attack: 0.002, decay: 0.06, sustain: 0.02, release: 0.03 }
+              : { ...ADSR_DEFAULTS, release: isSustain ? sustainRelease : ADSR_DEFAULTS.release },
           },
         });
         resolveReady();
@@ -114,6 +291,8 @@ export class AudioFactory {
         fxNode = new Tone.Phaser({ ...contextOptions, frequency: 2.0, octaves: 3, baseFrequency: 300, wet: 0.8 });
       } else if (config.fxType === 'tremolo') {
         fxNode = new Tone.Tremolo({ ...contextOptions, frequency: 8, type: 'sine', depth: 1.0, wet: 1.0 }).start();
+      } else if ((config.waveType === 'piano' || config.waveType === 'musicbox') && (config.fxType === 'drop' || config.fxType === 'rise')) {
+        fxNode = new Tone.Filter({ ...contextOptions, type: 'lowpass', frequency: config.fxType === 'drop' ? 1400 : 4200 });
       }
 
       // Connect

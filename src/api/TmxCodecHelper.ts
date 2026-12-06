@@ -1,0 +1,199 @@
+import { ProjectSerializer } from '../codec/ProjectSerializer';
+import { PROJECT_LIMITS } from '../core/ProjectLimits';
+import { getScaleNotes, rowToFrequency } from '../core/ScaleBuilder';
+import type { CompartmentConfig, CompartmentState, FxType, NoteRange, WaveType } from '../core/types';
+import { NOTE_RANGE_ROWS } from '../core/types';
+import { mapNoteToRow } from './NoteMapper';
+import { SFX_PRESETS } from './SfxPresets';
+import type { BgmRenderRequest } from './types';
+
+export interface CompiledCompartment {
+  state: CompartmentState;
+  startSeconds: number;
+  loopCount: number;
+  customHits: Map<number, Array<{ freq: number; durationSteps: number }>>;
+}
+
+export function getAudioCapabilities() {
+  return {
+    waveTypes: ['sine', 'sawtooth', 'square', 'triangle', 'piano', 'musicbox', 'noise', 'drum'] as WaveType[],
+    fxTypes: ['none', 'sustain', 'pingpong', 'chorus', 'phaser', 'tremolo', 'punch', 'drop', 'rise'] as FxType[],
+    noteRanges: {
+      pentatonic: { rows: 16, notes: 'C4..C7 pentatonic (no semitones; always consonant)' },
+      diatonic: { rows: 24, notes: 'C4..E7 C-major diatonic' },
+      chromatic: { rows: 32, notes: 'C3..D#4 chromatic bass + E4..F6 diatonic treble' },
+    },
+    mixModes: ['relay', 'layer'],
+    formats: ['wav', 'mp3'],
+    sfxPresets: Object.fromEntries(
+      Object.entries(SFX_PRESETS).map(([name, def]) => [name, { description: def.description, layers: def.layers.length }])
+    ),
+  };
+}
+
+export function compileBgmCompartments(
+  req: BgmRenderRequest,
+  warnings: string[],
+): { compiled: CompiledCompartment[]; globalLoop: number } {
+  const globalLoop = Math.max(1, Math.min(64, Math.floor(req.loop ?? 1)));
+
+  if (req.tmxCode) {
+    const parsed = ProjectSerializer.deserialize(req.tmxCode);
+    if (!parsed) throw new Error('Invalid tmxCode format');
+    return {
+      globalLoop,
+      compiled: parsed.map(comp => ({ state: comp, startSeconds: 0, loopCount: 1, customHits: new Map() })),
+    };
+  }
+
+  if (!req.compartments || !req.compartments.length) {
+    throw new Error('Either tmxCode or non-empty compartments[] is required for bgm mode');
+  }
+
+  if (req.compartments.length > PROJECT_LIMITS.maxCompartments) {
+    throw new Error(`Compartments (${req.compartments.length}) exceed PROJECT_LIMITS.maxCompartments (${PROJECT_LIMITS.maxCompartments})`);
+  }
+
+  const validRanges: NoteRange[] = ['pentatonic', 'diatonic', 'chromatic'];
+  const validWaves: WaveType[] = ['sine', 'sawtooth', 'square', 'triangle', 'piano', 'musicbox', 'noise', 'drum'];
+  const validFx: FxType[] = ['none', 'sustain', 'pingpong', 'chorus', 'phaser', 'tremolo', 'punch', 'drop', 'rise'];
+
+  let totalCells = 0;
+  const compiled = req.compartments.map((raw, idx) => {
+    const noteRange: NoteRange = raw.noteRange ?? 'chromatic';
+    if (!validRanges.includes(noteRange)) throw new Error(`Invalid noteRange: ${noteRange}`);
+    const waveType: WaveType = raw.waveType ?? 'square';
+    if (!validWaves.includes(waveType)) throw new Error(`Invalid waveType: ${waveType}`);
+    const fxType: FxType = raw.fxType ?? 'none';
+    if (!validFx.includes(fxType)) throw new Error(`Invalid fxType: ${fxType}`);
+
+    const bpm = Math.round(raw.bpm ?? 120);
+    if (!Number.isFinite(bpm) || bpm < 30 || bpm > 400) throw new Error(`BPM out of range (30..400): ${bpm}`);
+    const volume = Number((raw.volume ?? 0.8).toFixed(2));
+    if (!Number.isFinite(volume) || volume < 0 || volume > 1.5) throw new Error(`Volume out of range (0..1.5): ${volume}`);
+
+    const rows = NOTE_RANGE_ROWS[noteRange];
+    let inferredWidth = raw.width ?? 16;
+    if (!raw.width && raw.notes?.length) {
+      const maxStep = Math.max(...raw.notes.map(n => Math.max(0, Math.floor(n.step)) + Math.max(1, Math.floor(n.durationSteps ?? 1)) - 1));
+      inferredWidth = Math.max(16, Math.ceil((maxStep + 1) / 4) * 4);
+    }
+    const width = Math.floor(inferredWidth);
+    if (width < 1 || width > PROJECT_LIMITS.maxColumns) throw new Error(`Compartment width out of range (1..${PROJECT_LIMITS.maxColumns}): ${width}`);
+
+    totalCells += width * rows;
+    if (totalCells > PROJECT_LIMITS.maxCells) {
+      throw new Error(`Total cells (${totalCells}) exceed PROJECT_LIMITS.maxCells (${PROJECT_LIMITS.maxCells})`);
+    }
+
+    const grid: boolean[][] = raw.grid
+      ? raw.grid.map(col => col.slice(0, rows))
+      : Array.from({ length: width }, () => Array<boolean>(rows).fill(false));
+
+    const customHits = new Map<number, Array<{ freq: number; durationSteps: number }>>();
+    const freePitch = Boolean(raw.freePitch);
+
+    if (raw.notes?.length) {
+      for (const ev of raw.notes) {
+        const step = Math.floor(ev.step);
+        if (step < 0 || step >= width) {
+          warnings.push(`Compartment #${idx + 1}: ignored note at out-of-range step ${ev.step}`);
+          continue;
+        }
+        const durationSteps = Math.max(1, Math.min(width - step, Math.floor(ev.durationSteps ?? 1)));
+
+        const rowList = ev.row === undefined ? [] : Array.isArray(ev.row) ? ev.row : [ev.row];
+        for (const r of rowList) {
+          if (r >= 0 && r < rows) {
+            grid[step][r] = true;
+            if (durationSteps > 1) {
+              const hits = customHits.get(step) ?? [];
+              hits.push({ freq: rowToFrequency(noteRange, r), durationSteps });
+              customHits.set(step, hits);
+            }
+          }
+        }
+
+        const noteList = ev.note === undefined ? [] : Array.isArray(ev.note) ? ev.note : [ev.note];
+        for (const noteName of noteList) {
+          const mapped = mapNoteToRow(noteName, noteRange, freePitch);
+          grid[step][mapped.row] = true;
+          if (mapped.snappedFrom && !freePitch) {
+            warnings.push(`Compartment #${idx + 1} step ${step}: ${mapped.snappedFrom} snapped to ${mapped.mappedNote} in ${noteRange} scale`);
+          }
+          if (freePitch || durationSteps > 1) {
+            const hits = customHits.get(step) ?? [];
+            hits.push({ freq: mapped.frequency, durationSteps });
+            customHits.set(step, hits);
+          }
+        }
+      }
+    }
+
+    const config: CompartmentConfig = {
+      id: `api-comp-${idx + 1}`,
+      label: raw.label ?? `Track #${idx + 1}`,
+      width,
+      noteRange,
+      bpm,
+      isActive: raw.isActive ?? true,
+      isParallel: idx > 0 ? Boolean(raw.isParallel) : false,
+      waveType,
+      volume,
+      panelWidth: 720,
+      fxType,
+    };
+
+    return {
+      state: { config, grid, currentColumn: -1 },
+      startSeconds: Math.max(0, raw.startSeconds ?? 0),
+      loopCount: Math.max(1, Math.min(64, Math.floor(raw.loop ?? 1))),
+      customHits,
+    };
+  });
+  return { compiled, globalLoop };
+}
+
+export function encodeBgmToTmx(req: Omit<BgmRenderRequest, 'mode'> & { mode?: 'bgm' }) {
+  const warnings: string[] = [];
+  const { compiled } = compileBgmCompartments({ ...req, mode: 'bgm' }, warnings);
+  const tmxCode = ProjectSerializer.serialize(compiled.map(c => c.state));
+  return {
+    tmxCode,
+    version: tmxCode.startsWith('TMX_v4|') ? 'TMX_v4' : 'TMX_v3',
+    compartmentCount: compiled.length,
+    warnings,
+  };
+}
+
+export function decodeTmxSummary(tmxCode: string) {
+  const states = ProjectSerializer.deserialize(tmxCode);
+  if (!states) throw new Error('Invalid or oversized TMX_v3 / TMX_v4 code');
+  return {
+    version: tmxCode.startsWith('TMX_v4|') ? 'TMX_v4' : 'TMX_v3',
+    compartmentCount: states.length,
+    compartments: states.map(({ config, grid }) => {
+      const scaleNotes = getScaleNotes(config.noteRange);
+      const notes: Array<{ step: number; note: string[] }> = [];
+      for (let col = 0; col < config.width; col++) {
+        const hitNotes: string[] = [];
+        for (let row = 0; row < grid[col].length; row++) {
+          if (grid[col][row]) hitNotes.push(scaleNotes[row] ?? `row:${row}`);
+        }
+        if (hitNotes.length) notes.push({ step: col, note: hitNotes });
+      }
+      return {
+        label: config.label,
+        isActive: config.isActive,
+        isParallel: Boolean(config.isParallel),
+        bpm: config.bpm,
+        width: config.width,
+        noteRange: config.noteRange,
+        waveType: config.waveType,
+        fxType: config.fxType,
+        volume: config.volume,
+        notes,
+      };
+    }),
+  };
+}

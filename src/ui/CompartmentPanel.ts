@@ -119,6 +119,15 @@ export class CompartmentPanel {
       this.el.classList.toggle('comp--inactive', !v);
     })));
 
+    // Parallel toggle (join preceding group; disabled on the very first compartment)
+    const parallelToggle = this._toggle('parallel', Boolean(cfg.isParallel), (v) => {
+      appStore.updateConfig(id, { isParallel: v });
+    });
+    const parallelRow = this._row(t('panel.parallel'), 'panel.parallel', parallelToggle);
+    parallelRow.dataset['parallelRow'] = '1';
+    sb.appendChild(parallelRow);
+    this._syncParallelControl();
+
     // BPM slider
     const bpmVal = document.createElement('span');
     bpmVal.className = 'slider-value';
@@ -160,6 +169,8 @@ export class CompartmentPanel {
       triangle: t('types.triangle'),
       piano: t('types.piano'),
       musicbox: t('types.musicbox'),
+      noise: t('types.noise'),
+      drum: t('types.drum'),
     };
     const waveSelect = this._select('waveType', waveTypeLabels, cfg.waveType, (v) => {
       void this._replaceAudio({ waveType: v as WaveType });
@@ -174,6 +185,9 @@ export class CompartmentPanel {
       chorus: t('types.chorus'),
       phaser: t('types.phaser'),
       tremolo: t('types.tremolo'),
+      punch: t('types.punch'),
+      drop: t('types.drop'),
+      rise: t('types.rise'),
     };
     const fxSelect = this._select('fxType', fxTypeLabels, cfg.fxType, (v) => {
       void this._replaceAudio({ fxType: v as FxType });
@@ -265,17 +279,29 @@ export class CompartmentPanel {
       } else if (event.type === 'GRID_CLEARED' && event.compartmentId === this._id) {
         const state = appStore.getState(this._id);
         if (state) this.renderer.setState(state);
-      } else if (event.type === 'COMPARTMENT_CONFIG_CHANGED' && event.compartmentId === this._id) {
-        const state = appStore.getState(this._id);
-        if (state) {
-          this.renderer.setState(state);
-          this._syncSidebarLabel(state.config);
+      } else if (event.type === 'COMPARTMENT_CONFIG_CHANGED') {
+        if (event.compartmentId === this._id) {
+          const state = appStore.getState(this._id);
+          if (state) {
+            this.renderer.setState(state);
+            this._syncSidebarLabel(state.config);
+          }
         }
-      } else if (event.type === 'RELAY_SWITCHED') {
-        const isActive = event.toId === this._id;
-        this.el.classList.toggle('comp--playing', isActive);
+        this._syncParallelControl();
+      } else if (event.type === 'COMPARTMENT_ADDED' || event.type === 'COMPARTMENT_REMOVED' ||
+                 event.type === 'COMPARTMENT_REORDERED' || event.type === 'PROJECT_LOADED') {
+        this._syncParallelControl();
+      } else if (event.type === 'ACTIVE_GROUP_CHANGED') {
+        const isPlaying = event.activeIds.includes(this._id);
+        this.el.classList.toggle('comp--playing', isPlaying);
         const statusEl = this.sidebar.querySelector<HTMLElement>(`[data-status-id="${this._id}"]`);
-        if (statusEl) statusEl.textContent = isActive ? t('panel.playing') : '';
+        if (statusEl) statusEl.textContent = isPlaying ? t('panel.playing') : '';
+      } else if (event.type === 'RELAY_SWITCHED') {
+        const activeIds = appStore.activeCompartmentIds ?? [];
+        const isPlaying = activeIds.length ? activeIds.includes(this._id) : event.toId === this._id;
+        this.el.classList.toggle('comp--playing', isPlaying);
+        const statusEl = this.sidebar.querySelector<HTMLElement>(`[data-status-id="${this._id}"]`);
+        if (statusEl) statusEl.textContent = isPlaying ? t('panel.playing') : '';
       } else if (event.type === 'PLAYBACK_STOPPED') {
         this.renderer.markDirty();
         this.el.classList.remove('comp--playing');
@@ -295,6 +321,22 @@ export class CompartmentPanel {
   private _syncSidebarLabel(cfg: CompartmentConfig): void {
     const title = this.sidebar.querySelector<HTMLElement>('.comp-title');
     if (title) title.textContent = cfg.label;
+  }
+
+  private _syncParallelControl(): void {
+    if (!this.sidebar) return;
+    const row = this.sidebar.querySelector<HTMLElement>('[data-parallel-row="1"]');
+    const input = this.sidebar.querySelector<HTMLInputElement>('input[name="parallel"]');
+    if (!row || !input) return;
+    const all = appStore.getAll?.() ?? [];
+    const isFirst = all[0]?.config.id === this._id;
+    input.disabled = isFirst;
+    row.classList.toggle('comp-row--disabled', isFirst);
+    row.title = isFirst ? t('panel.parallelFirstHint') : t('panel.parallelHint');
+    if (!isFirst) {
+      const state = appStore.getState?.(this._id);
+      if (state) input.checked = Boolean(state.config.isParallel);
+    }
   }
 
   private async _replaceAudio(patch: Partial<CompartmentConfig>): Promise<void> {
@@ -419,6 +461,7 @@ export class CompartmentPanel {
     if (statusEl && statusEl.textContent) {
       statusEl.textContent = t('panel.playing');
     }
+    this._syncParallelControl();
 
     const noteSelect = this.el.querySelector('select[name="noteRange"]') as HTMLSelectElement;
     if (noteSelect) {

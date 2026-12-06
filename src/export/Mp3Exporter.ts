@@ -17,6 +17,7 @@ import { ProjectSerializer } from '../codec/ProjectSerializer';
 import { PROJECT_LIMITS } from '../core/ProjectLimits';
 import { AudioFactory } from '../audio/AudioFactory';
 import type { AudioChain } from '../audio/AudioFactory';
+import { groupParallelItems } from '../core/ParallelGroups';
 import { EXPORT_LIMITS } from './ExportLimits';
 import { ProjectId3 } from './ProjectId3';
 import { ExportError } from './ExportError';
@@ -34,7 +35,7 @@ export interface ExportProgress {
   ratio?: number;
 }
 export type ProgressCallback = (progress: ExportProgress) => void;
-interface RenderPlan { loopSamples: number; renderSamples: number }
+interface RenderPlan { startSamples: number; loopSamples: number; renderSamples: number }
 export interface ExportEstimate {
   durationSeconds: number;
   estimatedBytes: number;
@@ -67,13 +68,11 @@ export class Mp3Exporter {
       const estimate = this.estimate(snapshot);
       if (estimate.durationSeconds > EXPORT_LIMITS.maxDurationSeconds || estimate.estimatedBytes > EXPORT_LIMITS.maxEstimatedBytes) throw new ExportError('budget');
       const left = new Float32Array(estimate.totalSamples), right = new Float32Array(estimate.totalSamples);
-      let offset = 0;
       for (let i = 0; i < snapshot.length; i++) {
         checkCancelled(signal);
         progress?.({ compartmentIndex: i, total: snapshot.length, phase: 'rendering' });
         const buffer = await this._renderCompartment(snapshot[i], estimate.parts[i], signal);
-        await this._mix(buffer, left, right, offset, signal);
-        offset += estimate.parts[i].loopSamples;
+        await this._mix(buffer, left, right, estimate.parts[i].startSamples, signal);
       }
       checkCancelled(signal);
       const blob = await this._encodeToMp3(left, right, code, snapshot.length, progress, signal);
@@ -85,11 +84,21 @@ export class Mp3Exporter {
 
   static estimate(compartments: readonly CompartmentState[]): ExportEstimate {
     if (!compartments.length) throw new ExportError('invalid');
-    const parts = compartments.map(({ config }) => {
-      const loopSeconds = config.width * 60 / (config.bpm * 4);
-      return { loopSamples: Math.round(loopSeconds * RATE), renderSamples: Math.ceil((loopSeconds + AudioFactory.calculateTailSeconds(config)) * RATE) };
-    });
-    const totalSamples = parts.reduce((sum, part, i) => sum + (i === parts.length - 1 ? part.renderSamples : part.loopSamples), 0);
+    const blocks = groupParallelItems(compartments, c => Boolean(c.config.isParallel));
+    const parts: RenderPlan[] = new Array(compartments.length);
+    let blockStartSample = 0;
+    for (const block of blocks) {
+      let blockMaxLoop = 0;
+      block.items.forEach(({ config }, idx) => {
+        const loopSeconds = config.width * 60 / (config.bpm * 4);
+        const loopSamples = Math.round(loopSeconds * RATE);
+        const renderSamples = Math.ceil((loopSeconds + AudioFactory.calculateTailSeconds(config)) * RATE);
+        parts[block.startIndex + idx] = { startSamples: blockStartSample, loopSamples, renderSamples };
+        if (loopSamples > blockMaxLoop) blockMaxLoop = loopSamples;
+      });
+      blockStartSample += blockMaxLoop;
+    }
+    const totalSamples = Math.max(blockStartSample, ...parts.map(part => part.startSamples + part.renderSamples));
     const durationSeconds = totalSamples / RATE;
     // Output mix + largest render/internal copy + MP3 parts/Blob copies + sample/node reserve.
     const estimatedBytes = totalSamples * CHANNELS * 4 + Math.max(...parts.map(part => part.renderSamples)) * CHANNELS * 4 * 2 +

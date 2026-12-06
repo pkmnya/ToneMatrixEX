@@ -169,3 +169,27 @@ test('progress and encoding exceptions release the export lock and prevent downl
   await assert.rejects(failed.exporter.exportAll([part()]), /encode failed/);
   assert.equal(failed.exporter._busy, false); disposed(failed);
 });
+
+test('parallel groups mix at shared start offset and advance by slowest member before next stage', async () => {
+  const h = harness();
+  const project = [
+    part({ id: 'A', width: 2, bpm: 120, isParallel: false }), // loopSamples = 0.25s = 11025
+    part({ id: 'B', width: 1, bpm: 120, isParallel: true }),  // loopSamples = 0.125s = 5513 (shares offset 0)
+    part({ id: 'C', width: 1, bpm: 120, isParallel: false }), // starts after max(A, B) = 0.25s = 11025
+  ];
+  const estimate = h.exporter.estimate(project);
+  assert.equal(estimate.parts[0].startSamples, 0);
+  assert.equal(estimate.parts[1].startSamples, 0);
+  assert.equal(estimate.parts[2].startSamples, estimate.parts[0].loopSamples);
+
+  const blob = await h.exporter.createMp3(project);
+  const embedded = id3.read(await blob.arrayBuffer());
+  assert.ok(embedded && embedded.startsWith('TMX_v4|'));
+
+  const left = h.chunks.flatMap(chunk => chunk.left);
+  assert.equal(left.length, estimate.totalSamples);
+  // Sample 0 combines A (0.25) + B (0.25) = 0.50; parts[2].startSamples mixes A tail (0.25) + B tail (0.25) + C (0.25) = 0.75
+  assert.equal(left[0], Math.trunc(.5 * 0x7fff));
+  assert.equal(left[estimate.parts[2].startSamples], Math.trunc(.75 * 0x7fff));
+  disposed(h);
+});

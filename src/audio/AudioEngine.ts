@@ -12,13 +12,14 @@ import * as Tone from 'tone';
 import { rowToFrequency, rowToNoteName } from '../core/ScaleBuilder';
 import type { CompartmentConfig, NoteRange, WaveType } from '../core/types';
 import { AudioFactory } from './AudioFactory';
+import type { MatrixSynthNode } from './AudioFactory';
 import { PROJECT_LIMITS } from '../core/ProjectLimits';
 
 // Note duration when triggered (16th-note step for clean release without smearing)
 const NOTE_DURATION = '16n';
 
 interface SynthPool {
-  synthNode: Tone.PolySynth | Tone.Sampler;
+  synthNode: MatrixSynthNode;
   fxNode: Tone.ToneAudioNode | null;
   vol: Tone.Volume;
   disposed: boolean;
@@ -214,8 +215,9 @@ export class AudioEngine {
     for (const pool of this.pools.values()) {
       if (!pool.disposed) {
         try { 
-          if (pool.synthNode instanceof Tone.PolySynth) pool.synthNode.releaseAll(); 
-          else if (pool.synthNode instanceof Tone.Sampler) pool.synthNode.releaseAll(); 
+          if ('releaseAll' in pool.synthNode && typeof pool.synthNode.releaseAll === 'function') {
+            pool.synthNode.releaseAll();
+          }
         } catch (_) { /* ignore */ }
       }
     }
