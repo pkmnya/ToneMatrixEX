@@ -1,6 +1,6 @@
 import { ProjectSerializer } from '../codec/ProjectSerializer';
 import { PROJECT_LIMITS } from '../core/ProjectLimits';
-import { getScaleNotes, rowToFrequency } from '../core/ScaleBuilder';
+import { getScaleNotes, rowToFrequency, type ScaleOptions } from '../core/ScaleBuilder';
 import type { CompartmentConfig, CompartmentState, FxType, NoteRange, WaveType } from '../core/types';
 import { NOTE_RANGE_ROWS } from '../core/types';
 import { mapNoteToRow } from './NoteMapper';
@@ -89,6 +89,13 @@ export function compileBgmCompartments(
     const grid: boolean[][] = raw.grid
       ? raw.grid.map(col => col.slice(0, rows))
       : Array.from({ length: width }, () => Array<boolean>(rows).fill(false));
+    const sharps: boolean[][] = Array.from({ length: width }, () => Array<boolean>(rows).fill(false));
+    let anySharps = false;
+
+    const transpose = raw.transpose !== undefined ? Math.max(-12, Math.min(12, Math.round(raw.transpose))) : 0;
+    const octaveOffset = raw.octaveOffset !== undefined ? Math.max(-2, Math.min(2, Math.round(raw.octaveOffset))) : 0;
+    const fullChromatic = Boolean(raw.fullChromatic) && noteRange === 'chromatic';
+    const scaleOpts: ScaleOptions = { transpose, octaveOffset, fullChromatic };
 
     const customHits = new Map<number, Array<{ freq: number; durationSteps: number }>>();
     const freePitch = Boolean(raw.freePitch);
@@ -108,7 +115,7 @@ export function compileBgmCompartments(
             grid[step][r] = true;
             if (durationSteps > 1) {
               const hits = customHits.get(step) ?? [];
-              hits.push({ freq: rowToFrequency(noteRange, r), durationSteps });
+              hits.push({ freq: rowToFrequency(noteRange, r, scaleOpts), durationSteps });
               customHits.set(step, hits);
             }
           }
@@ -116,8 +123,12 @@ export function compileBgmCompartments(
 
         const noteList = ev.note === undefined ? [] : Array.isArray(ev.note) ? ev.note : [ev.note];
         for (const noteName of noteList) {
-          const mapped = mapNoteToRow(noteName, noteRange, freePitch);
+          const mapped = mapNoteToRow(noteName, noteRange, freePitch, { ...scaleOpts, allowSharpAccidental: true });
           grid[step][mapped.row] = true;
+          if (mapped.sharpOffset) {
+            sharps[step][mapped.row] = true;
+            anySharps = true;
+          }
           if (mapped.snappedFrom && !freePitch) {
             warnings.push(`Compartment #${idx + 1} step ${step}: ${mapped.snappedFrom} snapped to ${mapped.mappedNote} in ${noteRange} scale`);
           }
@@ -138,6 +149,9 @@ export function compileBgmCompartments(
       bpm,
       isActive: raw.isActive ?? true,
       isParallel: idx > 0 ? Boolean(raw.isParallel) : false,
+      ...(transpose !== 0 ? { transpose } : {}),
+      ...(octaveOffset !== 0 ? { octaveOffset } : {}),
+      ...(fullChromatic ? { fullChromatic: true } : {}),
       waveType,
       volume,
       panelWidth: 720,
@@ -145,7 +159,7 @@ export function compileBgmCompartments(
     };
 
     return {
-      state: { config, grid, currentColumn: -1 },
+      state: { config, grid, ...(anySharps ? { sharps } : {}), currentColumn: -1 },
       startSeconds: Math.max(0, raw.startSeconds ?? 0),
       loopCount: Math.max(1, Math.min(64, Math.floor(raw.loop ?? 1))),
       customHits,
@@ -158,9 +172,10 @@ export function encodeBgmToTmx(req: Omit<BgmRenderRequest, 'mode'> & { mode?: 'b
   const warnings: string[] = [];
   const { compiled } = compileBgmCompartments({ ...req, mode: 'bgm' }, warnings);
   const tmxCode = ProjectSerializer.serialize(compiled.map(c => c.state));
+  const version = tmxCode.startsWith('TMX_v5|') ? 'TMX_v5' : tmxCode.startsWith('TMX_v4|') ? 'TMX_v4' : 'TMX_v3';
   return {
     tmxCode,
-    version: tmxCode.startsWith('TMX_v4|') ? 'TMX_v4' : 'TMX_v3',
+    version,
     compartmentCount: compiled.length,
     warnings,
   };
@@ -168,17 +183,27 @@ export function encodeBgmToTmx(req: Omit<BgmRenderRequest, 'mode'> & { mode?: 'b
 
 export function decodeTmxSummary(tmxCode: string) {
   const states = ProjectSerializer.deserialize(tmxCode);
-  if (!states) throw new Error('Invalid or oversized TMX_v3 / TMX_v4 code');
+  if (!states) throw new Error('Invalid or oversized TMX_v3 / TMX_v4 / TMX_v5 code');
+  const version = tmxCode.startsWith('TMX_v5|') ? 'TMX_v5' : tmxCode.startsWith('TMX_v4|') ? 'TMX_v4' : 'TMX_v3';
   return {
-    version: tmxCode.startsWith('TMX_v4|') ? 'TMX_v4' : 'TMX_v3',
+    version,
     compartmentCount: states.length,
-    compartments: states.map(({ config, grid }) => {
-      const scaleNotes = getScaleNotes(config.noteRange);
+    compartments: states.map(({ config, grid, sharps }) => {
+      const baseOpts: ScaleOptions = {
+        transpose: config.transpose,
+        octaveOffset: config.octaveOffset,
+        fullChromatic: config.fullChromatic,
+      };
+      const naturalNotes = getScaleNotes(config.noteRange, baseOpts);
+      const sharpNotes = getScaleNotes(config.noteRange, { ...baseOpts, sharp: true });
       const notes: Array<{ step: number; note: string[] }> = [];
       for (let col = 0; col < config.width; col++) {
         const hitNotes: string[] = [];
         for (let row = 0; row < grid[col].length; row++) {
-          if (grid[col][row]) hitNotes.push(scaleNotes[row] ?? `row:${row}`);
+          if (grid[col][row]) {
+            const isSharp = Boolean(sharps?.[col]?.[row]);
+            hitNotes.push((isSharp ? sharpNotes : naturalNotes)[row] ?? `row:${row}`);
+          }
         }
         if (hitNotes.length) notes.push({ step: col, note: hitNotes });
       }
@@ -186,6 +211,9 @@ export function decodeTmxSummary(tmxCode: string) {
         label: config.label,
         isActive: config.isActive,
         isParallel: Boolean(config.isParallel),
+        ...(config.transpose ? { transpose: config.transpose } : {}),
+        ...(config.octaveOffset ? { octaveOffset: config.octaveOffset } : {}),
+        ...(config.fullChromatic ? { fullChromatic: true } : {}),
         bpm: config.bpm,
         width: config.width,
         noteRange: config.noteRange,

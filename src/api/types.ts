@@ -22,6 +22,12 @@ export interface ApiCompartmentInput {
   isActive?: boolean;
   /** In relay mode, play together with the preceding compartment's group until all reach the end. */
   isParallel?: boolean;
+  /** Semitone transposition (-12..+12) */
+  transpose?: number;
+  /** Octave window shift (-2..+2) */
+  octaveOffset?: number;
+  /** In chromatic mode, expose 32 contiguous semitones (default C4..G6) */
+  fullChromatic?: boolean;
   /** Repeat this compartment N times in the output (default 1). */
   loop?: number;
   /** Optional offset in seconds when mixMode is 'layer'. */

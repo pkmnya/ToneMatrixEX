@@ -181,7 +181,12 @@ export class PlaybackController {
       Tone.getTransport().bpm.setValueAtTime(state.config.bpm, time);
       this._scheduledBpm = state.config.bpm;
     }
-    audioEngine.playColumn(id, state.grid, col, state.config.noteRange, time, 60 / (state.config.bpm * 4));
+    audioEngine.playColumn(id, state.grid, col, state.config.noteRange, time, 60 / (state.config.bpm * 4), {
+      transpose: state.config.transpose,
+      octaveOffset: state.config.octaveOffset,
+      fullChromatic: state.config.fullChromatic,
+      sharps: state.sharps,
+    });
 
     Tone.getDraw().schedule(() => {
       if (session !== this._session || !appStore.isPlaying) return;
@@ -250,7 +255,12 @@ export class PlaybackController {
           const col = cursor.col++;
           const stepTime = cursor.nextTime;
           const stepDuration = 60 / (state.config.bpm * 4);
-          audioEngine.playColumn(cid, state.grid, col, state.config.noteRange, stepTime, stepDuration);
+          audioEngine.playColumn(cid, state.grid, col, state.config.noteRange, stepTime, stepDuration, {
+            transpose: state.config.transpose,
+            octaveOffset: state.config.octaveOffset,
+            fullChromatic: state.config.fullChromatic,
+            sharps: state.sharps,
+          });
 
           Tone.getDraw().schedule(() => {
             if (session !== this._session || !appStore.isPlaying) return;

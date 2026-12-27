@@ -25,6 +25,8 @@ const COLOR = {
   cellOff:      'rgba(255,255,255,0.06)',
   cellOn:       '#00e5ff',
   cellOnGlow:   'rgba(0,229,255,0.35)',
+  cellSharp:    '#ffb300',
+  cellSharpGlow:'rgba(255,179,0,0.42)',
   cursor:       'rgba(0,229,255,0.15)',
   cursorLine:   'rgba(0,229,255,0.7)',
   labelText:    'rgba(255,255,255,0.4)',
@@ -34,11 +36,11 @@ const COLOR = {
   borderRadius: 3,
 } as const;
 
-type PaintMode = 'paint' | 'erase' | null;
+type PaintMode = 'paint' | 'erase' | 'sharp' | null;
 
 export interface GridRendererEvents {
-  onCellToggled: (col: number, row: number, value: boolean) => void;
-  onTestNote:    (row: number) => void;
+  onCellToggled: (col: number, row: number, value: boolean, sharp?: boolean) => void;
+  onTestNote:    (row: number, sharp?: boolean) => void;
 }
 
 export class GridRenderer {
@@ -149,7 +151,7 @@ export class GridRenderer {
     ctx.fillStyle = COLOR.bg;
     ctx.fillRect(0, 0, cssW, cssH);
 
-    const { grid, config, currentColumn } = state;
+    const { grid, sharps, config, currentColumn } = state;
     const cols = config.width;
     const rows = grid[0]?.length ?? 16;
     const cs   = this._cellSize;
@@ -173,8 +175,13 @@ export class GridRenderer {
         const x = gridLeft + c * (cs + GAP);
         const y = gridTop  + r * (cs + GAP);
         const on = grid[c]?.[r] ?? false;
+        const isSharp = on && Boolean(sharps?.[c]?.[r]);
 
-        if (on) {
+        if (isSharp) {
+          ctx.shadowColor = COLOR.cellSharpGlow;
+          ctx.shadowBlur  = 10;
+          ctx.fillStyle   = COLOR.cellSharp;
+        } else if (on) {
           // Glow shadow
           ctx.shadowColor = COLOR.cellOnGlow;
           ctx.shadowBlur  = 10;
@@ -186,6 +193,14 @@ export class GridRenderer {
 
         this._roundRect(ctx, x, y, cs, cs, COLOR.borderRadius);
         ctx.fill();
+
+        if (isSharp && cs >= 9) {
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = '#0d0d1a';
+          ctx.font = `bold ${Math.max(7, Math.min(11, cs - 4))}px Inter, system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.fillText('#', x + cs / 2, y + cs / 2 + 3);
+        }
       }
     }
     ctx.shadowBlur = 0;
@@ -193,10 +208,15 @@ export class GridRenderer {
     // ---- Note labels (left column) ----
     ctx.font      = `${Math.min(10, cs - 2)}px Inter, system-ui, sans-serif`;
     ctx.textAlign = 'right';
+    const scaleOpts = {
+      transpose: config.transpose,
+      octaveOffset: config.octaveOffset,
+      fullChromatic: config.fullChromatic,
+    };
     for (let r = 0; r < rows; r++) {
       const y  = gridTop + r * (cs + GAP);
       const cy = y + cs / 2;
-      const label = rowToNoteLabel(config.noteRange, r);
+      const label = rowToNoteLabel(config.noteRange, r, scaleOpts);
       const isActive = currentColumn >= 0 && (grid[currentColumn]?.[r] ?? false);
       ctx.fillStyle = isActive ? COLOR.labelActive : COLOR.labelText;
       ctx.fillText(label, LABEL_WIDTH - 4, cy + 3.5);
@@ -305,10 +325,20 @@ export class GridRenderer {
     if (!cell || !this.state) return;
     const [col, row] = cell;
     const cur = this.state.grid[col]?.[row] ?? false;
+    const curSharp = Boolean(this.state.sharps?.[col]?.[row]);
+    if (e.shiftKey || e.altKey) {
+      const nextSharp = cur ? !curSharp : true;
+      this.paintMode = 'sharp';
+      this.lastPaintedCell = cell;
+      this.events.onCellToggled(col, row, true, nextSharp);
+      this.events.onTestNote(row, nextSharp);
+      this.markDirty();
+      return;
+    }
     this.paintMode = cur ? 'erase' : 'paint';
     this.lastPaintedCell = cell;
-    this.events.onCellToggled(col, row, !cur);
-    if (!cur) this.events.onTestNote(row);
+    this.events.onCellToggled(col, row, !cur, false);
+    if (!cur) this.events.onTestNote(row, false);
     this.markDirty();
   }
 
@@ -320,11 +350,17 @@ export class GridRenderer {
     const [col, row] = cell;
     if (this.lastPaintedCell?.[0] === col && this.lastPaintedCell?.[1] === row) return;
     this.lastPaintedCell = cell;
+    if (this.paintMode === 'sharp') {
+      this.events.onCellToggled(col, row, true, true);
+      this.events.onTestNote(row, true);
+      this.markDirty();
+      return;
+    }
     const targetValue = this.paintMode === 'paint';
     const cur = this.state.grid[col]?.[row] ?? false;
     if (cur !== targetValue) {
-      this.events.onCellToggled(col, row, targetValue);
-      if (targetValue) this.events.onTestNote(row);
+      this.events.onCellToggled(col, row, targetValue, false);
+      if (targetValue) this.events.onTestNote(row, false);
       this.markDirty();
     }
   }

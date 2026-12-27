@@ -1,10 +1,18 @@
 /**
- * ScaleBuilder — direct port of C# SynthInstrument.BuildScale()
- * Produces ordered note name arrays for the three scale modes.
+ * ScaleBuilder — direct port of C# SynthInstrument.BuildScale() plus
+ * zero-row-bloat transposition, octave windowing, full-chromatic treble mode,
+ * and per-cell sharp (#) accidental offsets.
  * Row 0 = highest pitch (reversed from low-to-high so top of grid = high note).
  */
 
 import type { NoteRange } from './types';
+
+export interface ScaleOptions {
+  transpose?: number;
+  octaveOffset?: number;
+  fullChromatic?: boolean;
+  sharp?: boolean;
+}
 
 // ---- Fixed scales (ported from C# hardcoded arrays) ----
 
@@ -31,6 +39,12 @@ const CHROMATIC_NOTES_ASC: readonly string[] = [
   'C6', 'D6', 'E6', 'F6',
 ];
 
+const SHARP_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'] as const;
+const SEMITONES: Record<string, number> = {
+  C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5,
+  'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11,
+};
+
 // ---- Frequency table (C4 base) ----
 const BASE_FREQS: Record<string, number> = {
   C: 261.63, 'C#': 277.18, D: 293.66, 'D#': 311.13,
@@ -38,16 +52,71 @@ const BASE_FREQS: Record<string, number> = {
   'G#': 415.30, A: 440.00, 'A#': 466.16, B: 493.88,
 };
 
+export function clampMidi(midi: number): number {
+  return Math.max(12, Math.min(119, Math.round(midi)));
+}
+
+export function midiToNoteName(midi: number): string {
+  const m = clampMidi(midi);
+  const octave = Math.floor(m / 12) - 1;
+  return `${SHARP_NAMES[((m % 12) + 12) % 12]}${octave}`;
+}
+
+export function midiToFrequency(midi: number): number {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function parseNoteMidi(noteName: string): number {
+  const m = noteName.match(/^([A-G]#?)(-?\d+)$/);
+  if (!m) return 69;
+  const semi = SEMITONES[m[1]] ?? 9;
+  return (parseInt(m[2], 10) + 1) * 12 + semi;
+}
+
+const PENTATONIC_MIDI_ASC = PENTATONIC_NOTES_ASC.map(parseNoteMidi);
+const DIATONIC_MIDI_ASC = DIATONIC_NOTES_ASC.map(parseNoteMidi);
+const CHROMATIC_MIDI_ASC = CHROMATIC_NOTES_ASC.map(parseNoteMidi);
+
+export function scaleShiftSemitones(options?: ScaleOptions): number {
+  if (!options) return 0;
+  const tr = Number.isFinite(options.transpose) ? Math.round(options.transpose!) : 0;
+  const oct = Number.isFinite(options.octaveOffset) ? Math.round(options.octaveOffset!) : 0;
+  const sharp = options.sharp ? 1 : 0;
+  return tr + oct * 12 + sharp;
+}
+
+export function getScaleMidi(range: NoteRange, options?: ScaleOptions): number[] {
+  const shift = scaleShiftSemitones(options);
+  let asc: number[];
+  if (range === 'chromatic' && options?.fullChromatic) {
+    // 32 contiguous semitones anchored at C4 (MIDI 60) + shift (covers C4..G6 by default)
+    const baseStart = clampMidi(60 + shift);
+    const maxStart = 119 - 31;
+    const start = Math.min(baseStart, maxStart);
+    asc = Array.from({ length: 32 }, (_, i) => start + i);
+  } else {
+    const base =
+      range === 'pentatonic' ? PENTATONIC_MIDI_ASC :
+      range === 'diatonic' ? DIATONIC_MIDI_ASC :
+      CHROMATIC_MIDI_ASC;
+    asc = shift === 0 ? [...base] : base.map((m) => clampMidi(m + shift));
+  }
+  return asc.reverse();
+}
+
 /**
  * Returns the note name array for the given range.
  * Index 0 = highest pitch (top of grid), last index = lowest pitch.
  */
-export function getScaleNotes(range: NoteRange): string[] {
-  switch (range) {
-    case 'pentatonic': return [...PENTATONIC_NOTES_ASC].reverse();
-    case 'diatonic':   return [...DIATONIC_NOTES_ASC].reverse();
-    case 'chromatic':  return [...CHROMATIC_NOTES_ASC].reverse();
+export function getScaleNotes(range: NoteRange, options?: ScaleOptions): string[] {
+  if (!options || (!options.transpose && !options.octaveOffset && !options.fullChromatic && !options.sharp)) {
+    switch (range) {
+      case 'pentatonic': return [...PENTATONIC_NOTES_ASC].reverse();
+      case 'diatonic':   return [...DIATONIC_NOTES_ASC].reverse();
+      case 'chromatic':  return [...CHROMATIC_NOTES_ASC].reverse();
+    }
   }
+  return getScaleMidi(range, options).map(midiToNoteName);
 }
 
 /** Convert a note name like "C#4" or "G3" to Hz */
@@ -60,19 +129,28 @@ export function noteToFrequency(noteName: string): number {
   return base * Math.pow(2, octave - 4);
 }
 
-/** Returns the frequency (Hz) for grid row `row` with the given scale */
-export function rowToFrequency(range: NoteRange, row: number): number {
-  return noteToFrequency(rowToNoteName(range, row));
+/** Returns MIDI note number (0..127) for grid row `row` with optional scale/sharp modifiers. */
+export function rowToMidi(range: NoteRange, row: number, options?: ScaleOptions): number {
+  const midis = getScaleMidi(range, options);
+  return midis[row] ?? midis[midis.length - 1];
+}
+
+/** Returns the frequency (Hz) for grid row `row` with the given scale & optional modifiers. */
+export function rowToFrequency(range: NoteRange, row: number, options?: ScaleOptions): number {
+  if (!options || (!options.transpose && !options.octaveOffset && !options.fullChromatic && !options.sharp)) {
+    return noteToFrequency(rowToNoteName(range, row));
+  }
+  return midiToFrequency(rowToMidi(range, row, options));
 }
 
 /** Returns the note name (e.g., 'C4') for grid row `row` */
-export function rowToNoteName(range: NoteRange, row: number): string {
-  const notes = getScaleNotes(range);
+export function rowToNoteName(range: NoteRange, row: number, options?: ScaleOptions): string {
+  const notes = getScaleNotes(range, options);
   return notes[row] ?? notes[notes.length - 1];
 }
 
 /** Returns a short display label for a row (used on grid Y-axis labels) */
-export function rowToNoteLabel(range: NoteRange, row: number): string {
-  const notes = getScaleNotes(range);
+export function rowToNoteLabel(range: NoteRange, row: number, options?: ScaleOptions): string {
+  const notes = getScaleNotes(range, options);
   return notes[row] ?? '';
 }

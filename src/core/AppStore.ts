@@ -139,11 +139,15 @@ export class AppStore {
     newConfig.volume = src.config.volume;
     newConfig.isActive = src.config.isActive;
     newConfig.isParallel = Boolean(src.config.isParallel);
+    if (src.config.transpose) newConfig.transpose = src.config.transpose;
+    if (src.config.octaveOffset) newConfig.octaveOffset = src.config.octaveOffset;
+    if (src.config.fullChromatic) newConfig.fullChromatic = true;
     if (!this._fitsBudget(newConfig)) return '';
     this._addCompartmentInternal(newConfig);
     // Copy grid data
     const newState = this.getState(newConfig.id)!;
     newState.grid = src.grid.map(col => [...col]);
+    if (src.sharps) newState.sharps = src.sharps.map(col => [...col]);
     this.emit({ type: 'COMPARTMENT_ADDED', compartmentId: newConfig.id });
     return newConfig.id;
   }
@@ -173,6 +177,12 @@ export class AppStore {
       state.grid = Array.from({ length: newWidth }, (_, c) =>
         Array.from({ length: newRows }, (__, r) => old.get(c, r))
       );
+      if (state.sharps) {
+        const oldSharps = new MutableGridModel(oldWidth, oldRows, state.sharps);
+        state.sharps = Array.from({ length: newWidth }, (_, c) =>
+          Array.from({ length: newRows }, (__, r) => oldSharps.get(c, r) && state.grid[c][r])
+        );
+      }
     }
 
     this.emit({ type: 'COMPARTMENT_CONFIG_CHANGED', compartmentId: id, changes });
@@ -191,13 +201,23 @@ export class AppStore {
 
   // ---- Grid mutations ----
 
-  setCell(id: string, col: number, row: number, value: boolean): void {
+  setCell(id: string, col: number, row: number, value: boolean, sharp?: boolean): void {
     const state = this.getState(id);
     if (!state) return;
     const rows = state.grid[0]?.length ?? 0;
     if (col < 0 || col >= state.config.width || row < 0 || row >= rows) return;
     state.grid[col][row] = value;
-    this.emit({ type: 'GRID_CHANGED', compartmentId: id, col, row, value });
+    if (!value) {
+      if (state.sharps?.[col]) state.sharps[col][row] = false;
+    } else if (sharp !== undefined) {
+      if (sharp) {
+        state.sharps ??= makeDefaultGrid(state.config.width, rows);
+        state.sharps[col][row] = true;
+      } else if (state.sharps?.[col]) {
+        state.sharps[col][row] = false;
+      }
+    }
+    this.emit({ type: 'GRID_CHANGED', compartmentId: id, col, row, value, ...(sharp !== undefined ? { sharp } : {}) });
   }
 
   toggleCell(id: string, col: number, row: number): boolean {
@@ -212,9 +232,12 @@ export class AppStore {
   clearGrid(id: string): void {
     const state = this.getState(id);
     if (!state) return;
-    for (let c = 0; c < state.grid.length; c++)
-      for (let r = 0; r < state.grid[c].length; r++)
+    for (let c = 0; c < state.grid.length; c++) {
+      for (let r = 0; r < state.grid[c].length; r++) {
         state.grid[c][r] = false;
+        if (state.sharps?.[c]) state.sharps[c][r] = false;
+      }
+    }
     this.emit({ type: 'GRID_CLEARED', compartmentId: id });
   }
 

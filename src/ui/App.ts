@@ -17,6 +17,11 @@ import { SpectrumVisualizer } from '../renderer/SpectrumVisualizer';
 
 import { ProjectId3 } from '../export/ProjectId3';
 import { EXPORT_LIMITS } from '../export/ExportLimits';
+import { buildSunoReferenceSpec, exportSunoReferenceWav } from '../export/SunoExporter';
+import { compileProjectToTmxStream } from '../stream/TmxStream';
+import { compileAnimaleseToTmxStream, type AnimaleseVoicePreset } from '../stream/Animalese';
+import { StreamMixer } from '../stream/StreamMixer';
+import { encodeWav } from '../export/WavEncoder';
 import * as Tone from 'tone';
 import { AppConfig } from '../main_config';
 import { PROJECT_LIMITS } from '../core/ProjectLimits';
@@ -101,6 +106,10 @@ export class App {
     if (this._destroyed) return false;
     if (this._loadingProject) {
       this._showToast(t('app.projectLoadBusy'));
+      return false;
+    }
+    if (raw.startsWith('TMX_s1|')) {
+      this._showToast(t('app.streamReadonlyHint'));
       return false;
     }
     const states = ProjectSerializer.deserialize(raw);
@@ -212,6 +221,12 @@ export class App {
     this._updateTexts = this._updateTexts.bind(this);
     window.addEventListener('i18n-change', this._updateTexts);
 
+    // Blur codec textarea when interacting with grid/compartments so live sync is never stuck on stale focus
+    wrap.addEventListener('pointerdown', () => {
+      const active = document.activeElement as HTMLElement | null;
+      if (active && active.id === 'codec-textarea') active.blur();
+    });
+
     // Map vertical mouse wheel to horizontal scrolling ONLY if pinned AND hovering grid
     this.compartmentsEl.addEventListener('wheel', (e: WheelEvent) => {
       if (isPinned && e.deltaY !== 0 && this.compartmentsEl.scrollWidth > this.compartmentsEl.clientWidth) {
@@ -249,6 +264,8 @@ export class App {
         <div class="codec-actions">
           <button class="codec-btn btn-ghost" id="btn-reset-codec">${t('app.codecReset')}</button>
           <button class="codec-btn btn-ghost" id="btn-copy-codec" title="${t('app.saveTitle')}">${t('app.codecCopy')}</button>
+          <button class="codec-btn btn-ghost" id="btn-copy-stream" title="${t('app.codecCopyStreamTitle')}">${t('app.codecCopyStream')}</button>
+          <button class="codec-btn btn-ghost" id="btn-suno-ref" title="${t('app.sunoStudioTitle')}">${t('app.sunoStudio')}</button>
           <button class="codec-btn btn-ghost" id="btn-paste-codec" title="${t('app.loadTitle')}">${t('app.codecPaste')}</button>
           <button class="codec-btn btn-ghost" id="btn-load-mp3">${t('app.codecLoadMp3')}</button>
           <input type="file" id="input-load-mp3" accept=".mp3" style="display:none">
@@ -295,6 +312,28 @@ export class App {
         textarea.select();
         this._showToast(t('app.codecCopyFailed'));
       }
+    });
+
+    codecSection.querySelector('#btn-copy-stream')?.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const states = appStore.getAll();
+      const hexStr = ProjectSerializer.serialize(states);
+      const compiled = compileProjectToTmxStream(states, { loop: true });
+      try {
+        await navigator.clipboard.writeText(compiled.streamCode);
+        this._showToast(
+          t('app.codecStreamCopied')
+            .replace('{streamBytes}', String(compiled.bytes.byteLength))
+            .replace('{hexBytes}', String(hexStr.length)),
+        );
+      } catch {
+        this._showToast(t('app.codecCopyFailed'));
+      }
+    });
+
+    codecSection.querySelector('#btn-suno-ref')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this._showSunoAndStreamModal();
     });
 
     codecSection.querySelector('#btn-paste-codec')?.addEventListener('click', async (e) => {
@@ -566,6 +605,135 @@ export class App {
     overlay.querySelector('#btn-confirm')!.addEventListener('click', () => {
       onConfirm();
       close();
+    });
+  }
+
+  private _showSunoAndStreamModal(): void {
+    const overlay = document.createElement('div');
+    const close = this._ownTransient(overlay);
+    overlay.className = 'tmx-modal-overlay';
+
+    const states = appStore.getAll();
+    const hexLen = ProjectSerializer.serialize(states).length;
+    const isZh = getLang() === 'zh';
+
+    overlay.innerHTML = `
+      <div class="tmx-modal tmx-studio-modal">
+        <div class="studio-head">
+          <h3>${isZh ? '✨ Suno AI 参考导出 & 动森伪语音流' : '✨ Suno AI Reference & Animalese Studio'}</h3>
+          <button class="btn-ghost studio-close" id="studio-close">✖</button>
+        </div>
+
+        <div class="studio-block">
+          <div class="studio-row">
+            <strong>${isZh ? '1. Suno AI 旋律参考' : '1. Suno AI Melody Reference'}</strong>
+            <label class="studio-check">
+              <input type="checkbox" id="studio-neutral-piano" checked>
+              <span>${isZh ? '钢琴柔化音色 (防8-bit锁定)' : 'Neutral Piano (Avoid 8-bit lock)'}</span>
+            </label>
+          </div>
+          <div class="studio-meta" id="studio-suno-meta"></div>
+          <textarea readonly class="codec-textarea studio-prompt" id="studio-suno-prompt" spellcheck="false"></textarea>
+          <div class="studio-actions">
+            <button class="codec-btn btn-ghost" id="studio-copy-prompt">${isZh ? '📋 复制 Prompt' : '📋 Copy Prompt'}</button>
+            <button class="codec-btn btn-accent-small" id="studio-export-wav">${isZh ? '⬇ 导出参考 WAV' : '⬇ Export Ref WAV'}</button>
+          </div>
+        </div>
+
+        <div class="studio-block">
+          <div class="studio-row">
+            <strong>${isZh ? '2. 动森风伪语音 (Animalese -> TMX_s1)' : '2. Animalese Pseudo-Speech (TMX_s1)'}</strong>
+            <select class="ctrl-select" id="studio-animalese-preset">
+              <option value="cute_high">${isZh ? '元气高音 (Cute)' : 'Cute High'}</option>
+              <option value="normal">${isZh ? '标准 (Normal)' : 'Normal'}</option>
+              <option value="deep_gruff">${isZh ? '低沉大叔 (Deep)' : 'Deep Gruff'}</option>
+              <option value="robot">${isZh ? '电子机械 (Robot)' : 'Robot'}</option>
+            </select>
+          </div>
+          <input type="text" class="studio-input" id="studio-animalese-text" value="Hello! Welcome to the island village!">
+          <div class="studio-actions">
+            <button class="codec-btn btn-ghost" id="studio-play-animalese">${isZh ? '🔊 试听语音' : '🔊 Preview Speech'}</button>
+            <button class="codec-btn btn-ghost" id="studio-copy-animalese">${isZh ? '📋 复制语音 TMX_s1' : '📋 Copy Speech Stream'}</button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const neutralCheck = overlay.querySelector('#studio-neutral-piano') as HTMLInputElement;
+    const metaEl = overlay.querySelector('#studio-suno-meta') as HTMLElement;
+    const promptEl = overlay.querySelector('#studio-suno-prompt') as HTMLTextAreaElement;
+    const presetEl = overlay.querySelector('#studio-animalese-preset') as HTMLSelectElement;
+    const textEl = overlay.querySelector('#studio-animalese-text') as HTMLInputElement;
+
+    const refreshSunoSpec = () => {
+      const spec = buildSunoReferenceSpec(states, { neutralPiano: neutralCheck.checked });
+      metaEl.textContent = `${spec.bpm} BPM · ${spec.keyLabel} · ${spec.scaleLabel} · ${spec.phraseDurationSeconds}s×${spec.repeatCycles}=${spec.targetDurationSeconds}s · TMX_s1 ${spec.streamByteLength}B (HEX ${hexLen}B)`;
+      promptEl.value = `${spec.sunoPrompt}\n\n${spec.structureTag}`;
+      return spec;
+    };
+    refreshSunoSpec();
+    neutralCheck.addEventListener('change', refreshSunoSpec);
+
+    let previewAudio: HTMLAudioElement | null = null;
+    const closeModal = () => {
+      previewAudio?.pause();
+      previewAudio = null;
+      close();
+    };
+
+    overlay.querySelector('#studio-close')?.addEventListener('click', closeModal);
+    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) closeModal(); });
+
+    overlay.querySelector('#studio-copy-prompt')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(promptEl.value);
+        this._showToast(isZh ? '✓ Suno Prompt 已复制' : '✓ Suno Prompt copied');
+      } catch {
+        promptEl.select();
+        this._showToast(t('app.codecCopyFailed'));
+      }
+    });
+
+    overlay.querySelector('#studio-export-wav')?.addEventListener('click', () => {
+      const { wavBytes, spec } = exportSunoReferenceWav(states, { neutralPiano: neutralCheck.checked });
+      const blob = new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `tonematrix-suno-ref-${spec.bpm}bpm.wav`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      this._showToast(isZh ? `✓ 已导出参考音频 (${spec.targetDurationSeconds}s)` : `✓ Exported Ref WAV (${spec.targetDurationSeconds}s)`);
+    });
+
+    overlay.querySelector('#studio-play-animalese')?.addEventListener('click', () => {
+      const text = textEl.value.trim() || 'Hello!';
+      const compiled = compileAnimaleseToTmxStream(text, { preset: presetEl.value as AnimaleseVoicePreset });
+      const mixer = new StreamMixer({ sampleRate: 44100, maxVoices: 16 });
+      const { left, right } = mixer.render(
+        [{ id: 'animalese', bytes: compiled.bytes, loop: false, gain: 1.0 }],
+        { durationSeconds: compiled.durationSeconds + 0.15, normalize: true },
+      );
+      const wavBytes = encodeWav(left, right, 44100);
+      const url = URL.createObjectURL(new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' }));
+      previewAudio?.pause();
+      previewAudio = new Audio(url);
+      previewAudio.onended = () => URL.revokeObjectURL(url);
+      previewAudio.play().catch(console.error);
+    });
+
+    overlay.querySelector('#studio-copy-animalese')?.addEventListener('click', async () => {
+      const text = textEl.value.trim() || 'Hello!';
+      const compiled = compileAnimaleseToTmxStream(text, { preset: presetEl.value as AnimaleseVoicePreset });
+      try {
+        await navigator.clipboard.writeText(compiled.streamCode);
+        this._showToast(isZh
+          ? `✓ 已复制动森语音 TMX_s1 (${compiled.bytes.byteLength}B / ${compiled.syllableCount}音节)`
+          : `✓ Copied Animalese TMX_s1 (${compiled.bytes.byteLength}B / ${compiled.syllableCount} syllables)`);
+      } catch {
+        this._showToast(t('app.codecCopyFailed'));
+      }
     });
   }
 
@@ -856,6 +1024,16 @@ export class App {
     if (copyCodec) {
       copyCodec.title = t('app.saveTitle'); // reuse
       copyCodec.textContent = t('app.codecCopy');
+    }
+    const copyStream = this.root.querySelector('#btn-copy-stream') as HTMLElement;
+    if (copyStream) {
+      copyStream.title = t('app.codecCopyStreamTitle');
+      copyStream.textContent = t('app.codecCopyStream');
+    }
+    const sunoRef = this.root.querySelector('#btn-suno-ref') as HTMLElement;
+    if (sunoRef) {
+      sunoRef.title = t('app.sunoStudioTitle');
+      sunoRef.textContent = t('app.sunoStudio');
     }
     const pasteCodec = this.root.querySelector('#btn-paste-codec') as HTMLElement;
     if (pasteCodec) {

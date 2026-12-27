@@ -1,4 +1,4 @@
-import { getScaleNotes, noteToFrequency } from '../core/ScaleBuilder';
+import { getScaleNotes, noteToFrequency, type ScaleOptions } from '../core/ScaleBuilder';
 import type { NoteRange } from '../core/types';
 
 const FLAT_TO_SHARP: Record<string, string> = {
@@ -42,14 +42,23 @@ export function noteToMidi(noteName: string): number {
 export interface MappedNote {
   row: number;
   snappedFrom?: string;
+  sharpOffset?: boolean;
   mappedNote: string;
   frequency: number;
 }
 
-/** Resolve a note name to an exact or nearest scale row, returning a snap notice when approximated. */
-export function mapNoteToRow(rawNote: string, range: NoteRange, freePitch = false): MappedNote {
+/**
+ * Resolve a note name to an exact scale row, an optional +1 semitone sharp accidental cell
+ * (when `allowSharpAccidental` is true), or nearest scale row, returning a snap notice when approximated.
+ */
+export function mapNoteToRow(
+  rawNote: string,
+  range: NoteRange,
+  freePitch = false,
+  scaleOptions?: ScaleOptions & { allowSharpAccidental?: boolean },
+): MappedNote {
   const normalized = normalizeNoteName(rawNote);
-  const scaleNotes = getScaleNotes(range);
+  const scaleNotes = getScaleNotes(range, scaleOptions);
   const exactRow = scaleNotes.indexOf(normalized);
   if (exactRow !== -1) {
     return {
@@ -60,6 +69,19 @@ export function mapNoteToRow(rawNote: string, range: NoteRange, freePitch = fals
   }
 
   const targetMidi = noteToMidi(normalized);
+  if (!freePitch && scaleOptions?.allowSharpAccidental) {
+    for (let r = 0; r < scaleNotes.length; r++) {
+      if (noteToMidi(scaleNotes[r]) + 1 === targetMidi) {
+        return {
+          row: r,
+          sharpOffset: true,
+          mappedNote: normalized,
+          frequency: noteToFrequency(normalized),
+        };
+      }
+    }
+  }
+
   let bestRow = 0;
   let bestDist = Infinity;
   for (let r = 0; r < scaleNotes.length; r++) {

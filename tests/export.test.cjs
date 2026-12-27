@@ -184,7 +184,7 @@ test('parallel groups mix at shared start offset and advance by slowest member b
 
   const blob = await h.exporter.createMp3(project);
   const embedded = id3.read(await blob.arrayBuffer());
-  assert.ok(embedded && embedded.startsWith('TMX_v4|'));
+  assert.ok(embedded && embedded.startsWith('TMX_v5|'));
 
   const left = h.chunks.flatMap(chunk => chunk.left);
   assert.equal(left.length, estimate.totalSamples);

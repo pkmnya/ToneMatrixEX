@@ -14,8 +14,11 @@ Use this skill whenever the user wants to synthesize or compose **local `.wav` o
   - **MCP Tools**:
     - `list_audio_capabilities`: Inspect `waveTypes`, `fxTypes`, `noteRanges`, `mixModes`, `formats`, and built-in `sfxPresets`.
     - `render_sfx`: Synthesize `.wav`/`.mp3` SFX from `preset` or layered `osc`/`noise`/`membrane` specs; returns `outputPath`, `durationSeconds`, `peakDbfs`, `rmsDbfs`.
-    - `render_bgm`: Render single- or multi-compartment BGM (supports `TMX_v4` `isParallel` barrier grouping, `mixMode: "relay" | "layer"`, `freePitch`, `loop`, `normalize`); returns `outputPath`, `durationSeconds`, `peakDbfs`, `rmsDbfs`, and `tmxCode` (`TMX_v3|` or `TMX_v4|`).
-    - `encode_tmx` / `decode_tmx`: Fast pure-codec conversion between structured notes and `TMX_v3`/`TMX_v4` project strings (no browser needed).
+    - `render_bgm`: Render single- or multi-compartment BGM (supports `TMX_v4` `isParallel` barrier grouping, `mixMode: "relay" | "layer"`, `freePitch`, `loop`, `normalize`); returns `outputPath`, `durationSeconds`, `peakDbfs`, `rmsDbfs`, and `tmxCode` (`TMX_v3|` / `TMX_v4|` / `TMX_v5|`).
+    - `encode_tmx` / `decode_tmx`: Fast pure-codec conversion between structured notes and `TMX_v3`/`TMX_v4`/`TMX_v5` (`transpose`, `octaveOffset`, `fullChromatic`, `sharps`) project strings (no browser needed).
+    - `compile_tmx_stream`: Compile `tmxCode` or `compartments[]` into an ultra-compact sequential zero-lookahead `TMX_s1|` playback stream (`CHORD_U64` + 1-byte waits, no browser needed).
+    - `compile_animalese`: Generate Animal Crossing-style pitch-based pseudo-speech as `TMX_s1|` (with optional `duckBgmMask` and direct `.wav` synthesis without Chromium).
+    - `render_stream_mix`: Mix multiple simultaneous `TMX_s1|` streams (BGM + SFX + Animalese) via the fixed-voice `StreamMixer` directly to `.wav` without launching Chromium.
 - **Fallback if MCP tools are absent in the current session**:
   - **One-shot CLI**: `node ./server/cli.mjs --input <spec.json> --out <output.wav|output.mp3>` (or `--preset fc_shoot --out <out.wav>`)
   - **HTTP API (`127.0.0.1:18790`)**: `npm run api` -> `GET /health`, `GET /api/presets`, `POST /api/render`.

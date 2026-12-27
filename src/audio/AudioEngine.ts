@@ -9,7 +9,7 @@
  */
 
 import * as Tone from 'tone';
-import { rowToFrequency, rowToNoteName } from '../core/ScaleBuilder';
+import { rowToFrequency, rowToNoteName, type ScaleOptions } from '../core/ScaleBuilder';
 import type { CompartmentConfig, NoteRange, WaveType } from '../core/types';
 import { AudioFactory } from './AudioFactory';
 import type { MatrixSynthNode } from './AudioFactory';
@@ -165,6 +165,7 @@ export class AudioEngine {
     noteRange: NoteRange,
     time?: number,
     durationSeconds?: number,
+    options?: ScaleOptions & { sharps?: boolean[][] },
   ): void {
     const pool = this.pools.get(compartmentId);
     if (!pool || pool.disposed) return;
@@ -174,10 +175,19 @@ export class AudioEngine {
 
     for (let row = 0; row < rows; row++) {
       if (grid[col][row]) {
+        const sharp = Boolean(options?.sharps?.[col]?.[row]);
+        const rowOpts: ScaleOptions | undefined = options
+          ? {
+              transpose: options.transpose,
+              octaveOffset: options.octaveOffset,
+              fullChromatic: options.fullChromatic,
+              sharp,
+            }
+          : undefined;
         if (pool.synthNode instanceof Tone.Sampler) {
-          freqs.push(rowToNoteName(noteRange, row));
+          freqs.push(rowToNoteName(noteRange, row, rowOpts));
         } else {
-          freqs.push(rowToFrequency(noteRange, row));
+          freqs.push(rowToFrequency(noteRange, row, rowOpts));
         }
       }
     }
@@ -200,12 +210,12 @@ export class AudioEngine {
    * Immediately play a single note — called on grid cell click (test note).
    * Equivalent to C# Grid.TestPlayNote().
    */
-  testNote(compartmentId: string, row: number, noteRange: NoteRange): void {
+  testNote(compartmentId: string, row: number, noteRange: NoteRange, options?: ScaleOptions): void {
     const pool = this.pools.get(compartmentId);
     if (!pool || pool.disposed) return;
-    const freq = pool.synthNode instanceof Tone.Sampler 
-      ? rowToNoteName(noteRange, row)
-      : rowToFrequency(noteRange, row);
+    const freq = pool.synthNode instanceof Tone.Sampler
+      ? rowToNoteName(noteRange, row, options)
+      : rowToFrequency(noteRange, row, options);
     try {
       pool.synthNode.triggerAttackRelease(freq, NOTE_DURATION, Tone.now());
     } catch (_) { /* ignore */ }

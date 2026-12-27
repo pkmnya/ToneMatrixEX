@@ -458,7 +458,7 @@ html, body {
 }
 
 .comp-btn {
-  padding: 5px 6px;
+  padding: 5px 4px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   font-family: var(--font-ui);
@@ -466,6 +466,7 @@ html, body {
   font-weight: 500;
   cursor: pointer;
   transition: all 0.15s;
+  white-space: nowrap;
   background: var(--bg-base);
   color: var(--text-secondary);
 }
@@ -550,6 +551,79 @@ html, body {
   width: 90%;
   max-width: 480px;
   box-shadow: var(--shadow-panel);
+}
+.tmx-studio-modal {
+  max-width: 560px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.studio-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.studio-head h3 {
+  font-size: 15px;
+  color: var(--text-primary);
+}
+.studio-close {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 14px;
+  padding: 4px 8px;
+}
+.studio-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.studio-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.studio-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.studio-meta {
+  font-size: 11px;
+  color: var(--accent);
+  font-family: var(--font-mono);
+}
+.studio-prompt {
+  height: 76px;
+  min-height: 60px;
+  width: 100%;
+  font-size: 11px;
+}
+.studio-input {
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.studio-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* ============================================================
@@ -696,6 +770,8 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
   background: var(--bg-card);
@@ -801,6 +877,7 @@ html, body {
 .codec-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -817,6 +894,8 @@ html, body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .codec-btn:hover {
   background: var(--bg-hover);

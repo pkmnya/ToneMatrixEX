@@ -1,12 +1,15 @@
 /**
  * ProjectSerializer — serializes/deserializes the entire project to a string.
  *
- * Format:
+ * Formats:
  *   TMX_v3|<comp1>|<comp2>|...
  *     comp: <active>,<bpm>,<noteRange>,<width>,<waveType>,<volume>,<panelWidth>,<fx>,<HEXBITMAP>
  *   TMX_v4|<comp1>|<comp2>|...
  *     comp: <active>,<bpm>,<noteRange>,<width>,<waveType>,<volume>,<panelWidth>,<fx>,<parallel>,<HEXBITMAP>
+ *   TMX_v5|<comp1>|<comp2>|...
+ *     comp: <active>,<bpm>,<noteRange>,<width>,<waveType>,<volume>,<panelWidth>,<fx>,<parallel>,<transpose>,<octaveOffset>,<fullChromatic>,<HEXBITMAP>[,<sparseSharps>]
  *
+ * Canonical serialization emits TMX_v5 while deserialize() stays 100% backward-compatible with TMX_v3 and TMX_v4.
  * This format is URL-hash-safe (no base64, just hex + delimiters).
  */
 
@@ -19,7 +22,7 @@ import { PROJECT_LIMITS } from '../core/ProjectLimits';
 let loadedProjectSequence = 0;
 
 function readNumber(raw: string, min: number, max: number, integer = false): number {
-  if (!/^\d+(?:\.\d+)?$/.test(raw)) throw new Error('Invalid number');
+  if (!/^-?\d+(?:\.\d+)?$/.test(raw)) throw new Error('Invalid number');
   const value = Number(raw);
   if (!Number.isFinite(value) || value < min || value > max || (integer && !Number.isInteger(value))) {
     throw new Error('Number outside project limits');
@@ -34,6 +37,7 @@ function readCode<T>(table: Record<string, T>, code: string): T {
 
 const VERSION_V3 = 'TMX_v3';
 const VERSION_V4 = 'TMX_v4';
+const VERSION_V5 = 'TMX_v5';
 const SEP_OUTER = '|';
 const SEP_INNER = ',';
 
@@ -96,12 +100,53 @@ const CODE_TO_FX_TYPE: Record<string, FxType> = {
   '5': 'rise',
 };
 
+function encodeSparseSharps(grid: boolean[][], sharps: boolean[][] | undefined, width: number, rows: number): string {
+  if (!sharps) return '';
+  const tokens: string[] = [];
+  for (let c = 0; c < width; c++) {
+    for (let r = 0; r < rows; r++) {
+      if (sharps[c]?.[r] && grid[c]?.[r]) {
+        tokens.push(`${c.toString(36)}-${r.toString(36)}`);
+      }
+    }
+  }
+  return tokens.join('.');
+}
+
+function decodeSparseSharps(raw: string, grid: boolean[][], width: number, rows: number): boolean[][] {
+  if (!/^[0-9a-z]+-[0-9a-z]+(?:\.[0-9a-z]+-[0-9a-z]+)*$/i.test(raw)) {
+    throw new Error('Invalid sparse sharps token');
+  }
+  const sharps = Array.from({ length: width }, () => new Array<boolean>(rows).fill(false));
+  for (const pair of raw.split('.')) {
+    const [cStr, rStr] = pair.split('-');
+    const c = parseInt(cStr, 36);
+    const r = parseInt(rStr, 36);
+    if (!Number.isInteger(c) || !Number.isInteger(r) || c < 0 || c >= width || r < 0 || r >= rows) {
+      throw new Error('Sharp index out of bounds');
+    }
+    if (grid[c]?.[r]) sharps[c][r] = true;
+  }
+  return sharps;
+}
+
+function hasAnySharps(comp: CompartmentState): boolean {
+  const s = comp.sharps;
+  if (!s) return false;
+  for (let c = 0; c < comp.config.width; c++) {
+    for (let r = 0; r < NOTE_RANGE_ROWS[comp.config.noteRange]; r++) {
+      if (s[c]?.[r] && comp.grid[c]?.[r]) return true;
+    }
+  }
+  return false;
+}
+
 export class ProjectSerializer {
   static serialize(compartments: readonly CompartmentState[]): string {
-    const useV4 = compartments.some((c, i) => i > 0 && Boolean(c.config.isParallel));
-    const version = useV4 ? VERSION_V4 : VERSION_V3;
+    const version = VERSION_V5;
+
     const parts = compartments.map((c) => {
-      const { config, grid } = c;
+      const { config, grid, sharps } = c;
       const rows = NOTE_RANGE_ROWS[config.noteRange];
       const hex = BitmapCodec.encode(grid, config.width, rows);
       const base = [
@@ -113,11 +158,14 @@ export class ProjectSerializer {
         config.volume.toFixed(2),
         config.panelWidth.toString(),
         FX_TYPE_TO_CODE[config.fxType],
+        config.isParallel ? '1' : '0',
+        String(Math.max(-12, Math.min(12, Math.round(config.transpose ?? 0)))),
+        String(Math.max(-2, Math.min(2, Math.round(config.octaveOffset ?? 0)))),
+        config.fullChromatic ? '1' : '0',
+        hex,
       ];
-      if (useV4) {
-        base.push(config.isParallel ? '1' : '0');
-      }
-      base.push(hex);
+      const sharpToken = encodeSparseSharps(grid, sharps, config.width, rows);
+      if (sharpToken) base.push(sharpToken);
       return base.join(SEP_INNER);
     });
     return [version, ...parts].join(SEP_OUTER);
@@ -128,21 +176,35 @@ export class ProjectSerializer {
       if (typeof raw !== 'string' || raw.length > PROJECT_LIMITS.maxCodeLength) return null;
       const chunks = raw.split(SEP_OUTER);
       const version = chunks[0];
-      if ((version !== VERSION_V3 && version !== VERSION_V4) || chunks.length < 2 ||
-          chunks.length - 1 > PROJECT_LIMITS.maxCompartments) return null;
+      if ((version !== VERSION_V3 && version !== VERSION_V4 && version !== VERSION_V5) ||
+          chunks.length < 2 || chunks.length - 1 > PROJECT_LIMITS.maxCompartments) {
+        return null;
+      }
       const isV4 = version === VERSION_V4;
-      const expectedFields = isV4 ? 10 : 9;
+      const isV5 = version === VERSION_V5;
 
       let totalCells = 0;
       // Validate the entire project before decoding even its first grid.
-      const validated = chunks.slice(1).map(chunk => {
+      const validated = chunks.slice(1).map((chunk) => {
         const fields = chunk.split(SEP_INNER);
-        if (fields.length !== expectedFields) throw new Error('Unexpected field count');
+        if (isV5) {
+          if (fields.length !== 13 && fields.length !== 14) throw new Error('Unexpected field count');
+        } else if (fields.length !== (isV4 ? 10 : 9)) {
+          throw new Error('Unexpected field count');
+        }
+
         const [activeStr, bpmStr, rangeCode, widthStr, waveCode, volStr, panelWidthStr, fxCode] = fields;
-        const parallelStr = isV4 ? fields[8] : '0';
-        const hex = isV4 ? fields[9] : fields[8];
+        const parallelStr = isV4 || isV5 ? fields[8] : '0';
+        const transpose = isV5 ? readNumber(fields[9], -12, 12, true) : 0;
+        const octaveOffset = isV5 ? readNumber(fields[10], -2, 2, true) : 0;
+        const fullChromaticStr = isV5 ? fields[11] : '0';
+        const hex = isV5 ? fields[12] : isV4 ? fields[9] : fields[8];
+        const sharpToken = isV5 && fields.length === 14 ? fields[13] : '';
+
         if (activeStr !== '0' && activeStr !== '1') throw new Error('Invalid active flag');
         if (parallelStr !== '0' && parallelStr !== '1') throw new Error('Invalid parallel flag');
+        if (fullChromaticStr !== '0' && fullChromaticStr !== '1') throw new Error('Invalid fullChromatic flag');
+
         const noteRange = readCode(CODE_TO_NOTE_RANGE, rangeCode);
         const waveType = readCode(CODE_TO_WAVE_TYPE, waveCode);
         const fxType = readCode(CODE_TO_FX_TYPE, fxCode);
@@ -150,7 +212,7 @@ export class ProjectSerializer {
         const bpm = readNumber(bpmStr, 30, 400, true);
         const volume = readNumber(volStr, 0, 1.5);
         const panelWidth = readNumber(panelWidthStr, PROJECT_LIMITS.minPanelWidth, PROJECT_LIMITS.maxPanelWidth);
-        const rows       = NOTE_RANGE_ROWS[noteRange];
+        const rows = NOTE_RANGE_ROWS[noteRange];
         totalCells += width * rows;
         if (totalCells > PROJECT_LIMITS.maxCells ||
             hex.length !== BitmapCodec.encodedLength(width, rows) || !/^[0-9a-f]+$/i.test(hex)) {
@@ -168,13 +230,22 @@ export class ProjectSerializer {
           hex,
           isActive: activeStr === '1',
           isParallel: parallelStr === '1',
+          transpose,
+          octaveOffset,
+          fullChromatic: fullChromaticStr === '1',
+          sharpToken,
         };
       });
 
       // Fresh IDs keep staged resources separate from the currently playing project.
       const projectId = ++loadedProjectSequence;
       return validated.map((value, i) => {
-        const { noteRange, waveType, fxType, width, bpm, volume, panelWidth, rows, hex, isActive, isParallel } = value;
+        const {
+          noteRange, waveType, fxType, width, bpm, volume, panelWidth,
+          rows, hex, isActive, isParallel, transpose, octaveOffset, fullChromatic, sharpToken,
+        } = value;
+        const grid = BitmapCodec.decode(hex, width, rows);
+        const sharps = sharpToken ? decodeSparseSharps(sharpToken, grid, width, rows) : undefined;
         return {
           config: {
             id: `comp-loaded-${projectId}-${i}`,
@@ -184,12 +255,16 @@ export class ProjectSerializer {
             bpm,
             isActive,
             isParallel: i > 0 ? isParallel : false,
+            ...(transpose !== 0 ? { transpose } : {}),
+            ...(octaveOffset !== 0 ? { octaveOffset } : {}),
+            ...(fullChromatic ? { fullChromatic: true } : {}),
             waveType,
             volume,
             panelWidth,
             fxType,
           },
-          grid: BitmapCodec.decode(hex, width, rows),
+          grid,
+          ...(sharps ? { sharps } : {}),
           currentColumn: -1,
         };
       });
@@ -197,8 +272,6 @@ export class ProjectSerializer {
       return null;
     }
   }
-
-
 
   /** Encode to URL hash */
   static toURLHash(compartments: readonly CompartmentState[]): string {

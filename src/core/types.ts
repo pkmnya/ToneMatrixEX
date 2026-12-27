@@ -28,6 +28,12 @@ export interface CompartmentConfig {
   isActive: boolean;
   /** Whether this compartment plays simultaneously with the preceding compartment's group */
   isParallel?: boolean;
+  /** Semitone transposition (-12..+12, default 0) so 16/24/32-row grids cover all 12 keys */
+  transpose?: number;
+  /** Octave window shift (-2..+2, default 0) */
+  octaveOffset?: number;
+  /** In chromatic mode, use 32 contiguous semitones starting from C4 + octaveOffset + transpose */
+  fullChromatic?: boolean;
   waveType: WaveType;
   /** 0.0 – 1.5 */
   volume: number;
@@ -41,6 +47,8 @@ export interface CompartmentState {
   config: CompartmentConfig;
   /** grid[col][row]: col = 0..width-1, row = 0..rows-1 (row 0 = highest pitch) */
   grid: boolean[][];
+  /** Optional per-cell +1 semitone (#) accidental mask matching grid dimensions */
+  sharps?: boolean[][];
   /** Which column the playback cursor is on (-1 = not playing) */
   currentColumn: number;
 }
@@ -48,7 +56,7 @@ export interface CompartmentState {
 // ---- Event bus types ----
 export type AppEvent =
   | { type: 'PROJECT_LIMIT_REACHED' }
-  | { type: 'GRID_CHANGED';              compartmentId: string; col: number; row: number; value: boolean }
+  | { type: 'GRID_CHANGED';              compartmentId: string; col: number; row: number; value: boolean; sharp?: boolean }
   | { type: 'GRID_CLEARED';              compartmentId: string }
   | { type: 'COMPARTMENT_ADDED';         compartmentId: string }
   | { type: 'COMPARTMENT_REMOVED';       compartmentId: string }

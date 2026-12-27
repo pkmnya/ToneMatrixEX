@@ -131,7 +131,7 @@ export class Mp3Exporter {
 
   private static async _renderCompartment(comp: CompartmentState, plan: RenderPlan, signal?: AbortSignal): Promise<AudioBuffer> {
     checkCancelled(signal);
-    const { config, grid } = comp;
+    const { config, grid, sharps } = comp;
     const context = new Tone.OfflineContext(CHANNELS, plan.renderSamples / RATE, RATE);
     let chain: AudioChain | undefined;
     try {
@@ -143,7 +143,18 @@ export class Mp3Exporter {
       const stepSeconds = 60 / (config.bpm * 4);
       for (let col = 0; col < config.width; col++) {
         const frequencies: number[] = [];
-        for (let row = 0; row < NOTE_RANGE_ROWS[config.noteRange]; row++) if (grid[col][row]) frequencies.push(rowToFrequency(config.noteRange, row));
+        for (let row = 0; row < NOTE_RANGE_ROWS[config.noteRange]; row++) {
+          if (grid[col][row]) {
+            frequencies.push(
+              rowToFrequency(config.noteRange, row, {
+                transpose: config.transpose,
+                octaveOffset: config.octaveOffset,
+                fullChromatic: config.fullChromatic,
+                sharp: Boolean(sharps?.[col]?.[row]),
+              }),
+            );
+          }
+        }
         if (frequencies.length) chain.synthNode.triggerAttackRelease(frequencies, stepSeconds, col * stepSeconds, 1 / frequencies.length);
       }
       checkCancelled(signal);

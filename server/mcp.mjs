@@ -29,7 +29,7 @@ export const MCP_TOOLS = [
   {
     name: 'encode_tmx',
     description:
-      'Compile compartments[] (including optional isParallel grouping) into a canonical TMX_v3 or TMX_v4 share/project code without launching audio rendering.',
+      'Compile compartments[] (including optional isParallel, transpose, octaveOffset, fullChromatic, and sharps) into a canonical TMX_v3, TMX_v4, or TMX_v5 project code without launching audio rendering.',
     inputSchema: {
       type: 'object',
       required: ['compartments'],
@@ -46,12 +46,76 @@ export const MCP_TOOLS = [
   {
     name: 'decode_tmx',
     description:
-      'Decode a TMX_v3 or TMX_v4 project string into structured compartments and note events for inspection or remixing.',
+      'Decode a TMX_v3, TMX_v4, or TMX_v5 project string into structured compartments and note events for inspection or remixing.',
     inputSchema: {
       type: 'object',
       required: ['tmxCode'],
       properties: {
-        tmxCode: { type: 'string', description: 'Valid TMX_v3|... or TMX_v4|... project string' },
+        tmxCode: { type: 'string', description: 'Valid TMX_v3|..., TMX_v4|..., or TMX_v5|... project string' },
+      },
+    },
+  },
+  {
+    name: 'compile_tmx_stream',
+    description:
+      'Compile a TMX_v3/v4/v5 code or compartments[] into an ultra-compact, sequential zero-lookahead TMX_s1| binary playback stream (CHORD_U64 anti-bloat + short waits) without launching a browser.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tmxCode: { type: 'string' },
+        compartments: { type: 'array', items: { type: 'object' } },
+        loop: { type: 'boolean', description: 'Emit looping stream flag (default true)' },
+        ticksPerSec: { type: 'integer', minimum: 50, maximum: 2000 },
+      },
+    },
+  },
+  {
+    name: 'compile_animalese',
+    description:
+      'Generate Animal Crossing-style pitch-based pseudo-speech as a compact TMX_s1| stream (and optionally render directly to a .wav file with zero external TTS or browser).',
+    inputSchema: {
+      type: 'object',
+      required: ['text'],
+      properties: {
+        text: { type: 'string', minLength: 1 },
+        preset: { type: 'string', enum: ['cute_high', 'normal', 'deep_gruff', 'robot'] },
+        basePitchHz: { type: 'number', minimum: 90, maximum: 1100 },
+        speed: { type: 'number', minimum: 0.5, maximum: 2.2 },
+        ch: { type: 'integer', minimum: 0, maximum: 15 },
+        duckBgmMask: { type: 'integer', minimum: 0, maximum: 65535 },
+        outputPath: { type: 'string', description: 'Optional .wav output path to synthesize immediately' },
+      },
+    },
+  },
+  {
+    name: 'render_stream_mix',
+    description:
+      'Mix multiple simultaneous TMX_s1| streams (looping BGM + staggered SFX + Animalese speech with channel ducking) into a local .wav using the fixed-voice StreamMixer without launching Chromium.',
+    inputSchema: {
+      type: 'object',
+      required: ['tracks', 'durationSeconds', 'outputPath'],
+      properties: {
+        tracks: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string' },
+              streamCode: { type: 'string' },
+              tmxCode: { type: 'string' },
+              sfxPreset: { type: 'string' },
+              loop: { type: 'boolean' },
+              gain: { type: 'number', minimum: 0, maximum: 2.0 },
+              startSeconds: { type: 'number', minimum: 0 },
+            },
+          },
+        },
+        durationSeconds: { type: 'number', minimum: 0.1, maximum: 180 },
+        sampleRate: { type: 'integer', minimum: 8000, maximum: 96000 },
+        maxVoices: { type: 'integer', minimum: 4, maximum: 128 },
+        normalize: { type: 'boolean' },
+        outputPath: { type: 'string', description: 'Absolute .wav file path' },
       },
     },
   },
@@ -180,7 +244,7 @@ export function createMcpHandler({ callTool, serverInfo }) {
             capabilities: { tools: { listChanged: false } },
             serverInfo: info,
             instructions:
-              'ToneMatrixEX local audio synthesizer MCP. Use list_audio_capabilities to check instruments/FX/presets, encode_tmx/decode_tmx for TMX_v3/v4 strings, render_sfx for SFX, and render_bgm for BGM with optional TMX_v4 parallel barrier tracks.',
+              'ToneMatrixEX local audio synthesizer MCP. Supports list_audio_capabilities, encode_tmx/decode_tmx (TMX_v3/v4/v5), render_sfx/render_bgm, plus zero-browser compile_tmx_stream, compile_animalese, and multi-track render_stream_mix (TMX_s1|).',
           },
         };
       }
@@ -237,6 +301,7 @@ export function createMcpHandler({ callTool, serverInfo }) {
 function createRuntimeBackend() {
   let instancePromise = null;
   let codecModulePromise = null;
+  let streamModulesPromise = null;
 
   const ensureServer = async () => {
     if (!instancePromise) {
@@ -253,6 +318,26 @@ function createRuntimeBackend() {
     return codecModulePromise;
   };
 
+  const getStreamModules = async () => {
+    const instance = await ensureServer();
+    if (!streamModulesPromise) {
+      streamModulesPromise = Promise.all([
+        instance.vite.ssrLoadModule('/src/stream/TmxStream.ts'),
+        instance.vite.ssrLoadModule('/src/stream/StreamMixer.ts'),
+        instance.vite.ssrLoadModule('/src/stream/Animalese.ts'),
+        instance.vite.ssrLoadModule('/src/codec/ProjectSerializer.ts'),
+        instance.vite.ssrLoadModule('/src/export/WavEncoder.ts'),
+      ]).then(([tmxStream, streamMixer, animalese, serializer, wavEncoder]) => ({
+        tmxStream,
+        streamMixer,
+        animalese,
+        serializer,
+        wavEncoder,
+      }));
+    }
+    return streamModulesPromise;
+  };
+
   const callTool = async (name, args) => {
     if (name === 'list_audio_capabilities') {
       const mod = await getCodecHelper();
@@ -266,6 +351,113 @@ function createRuntimeBackend() {
       if (typeof args?.tmxCode !== 'string') throw new Error('tmxCode is required');
       const mod = await getCodecHelper();
       return mod.decodeTmxSummary(args.tmxCode);
+    }
+    if (name === 'compile_tmx_stream') {
+      const mods = await getStreamModules();
+      let states;
+      let sourceCode;
+      if (typeof args?.tmxCode === 'string' && args.tmxCode.trim()) {
+        sourceCode = args.tmxCode.trim();
+        states = mods.serializer.ProjectSerializer.deserialize(sourceCode);
+        if (!states) throw new Error('Invalid tmxCode format');
+      } else if (Array.isArray(args?.compartments) && args.compartments.length > 0) {
+        const helper = await getCodecHelper();
+        const encoded = helper.encodeBgmToTmx({ compartments: args.compartments });
+        sourceCode = encoded.tmxCode;
+        states = mods.serializer.ProjectSerializer.deserialize(sourceCode);
+      } else {
+        throw new Error('Either tmxCode or compartments[] is required');
+      }
+      const res = mods.tmxStream.compileProjectToTmxStream(states, {
+        loop: args?.loop ?? true,
+        ticksPerSec: args?.ticksPerSec,
+      });
+      return {
+        ok: true,
+        streamCode: res.streamCode,
+        byteLength: res.bytes.byteLength,
+        ticksPerSec: res.ticksPerSec,
+        totalTicks: res.totalTicks,
+        eventCount: res.eventCount,
+        sourceLength: sourceCode.length,
+        compressionRatio: Number((res.bytes.byteLength / Math.max(1, sourceCode.length)).toFixed(3)),
+      };
+    }
+    if (name === 'compile_animalese') {
+      if (typeof args?.text !== 'string' || !args.text.trim()) throw new Error('text is required');
+      const mods = await getStreamModules();
+      const res = mods.animalese.compileAnimaleseToTmxStream(args.text, {
+        preset: args.preset,
+        basePitchHz: args.basePitchHz,
+        speed: args.speed,
+        ch: args.ch,
+        duckBgmMask: args.duckBgmMask,
+      });
+      const payload = {
+        ok: true,
+        streamCode: res.streamCode,
+        byteLength: res.bytes.byteLength,
+        syllableCount: res.syllableCount,
+        durationSeconds: Number(res.durationSeconds.toFixed(3)),
+      };
+      if (typeof args?.outputPath === 'string' && args.outputPath.trim()) {
+        const resolved = validateAndResolveOutputPath(args.outputPath, 'wav');
+        const mixer = new mods.streamMixer.StreamMixer({ sampleRate: 44100, maxVoices: 16 });
+        const rendered = mixer.render(
+          [{ id: 'animalese', bytes: res.bytes, loop: false, gain: 1.0 }],
+          { durationSeconds: res.durationSeconds + 0.15, normalize: true },
+        );
+        const wavBytes = mods.wavEncoder.encodeWav(rendered.left, rendered.right, 44100);
+        writeAudioAtomically(resolved.outputPath, Buffer.from(wavBytes));
+        payload.outputPath = resolved.outputPath;
+        payload.wavBytes = wavBytes.byteLength;
+        payload.peakDbfs = rendered.stats.peakDbfs;
+      }
+      return payload;
+    }
+    if (name === 'render_stream_mix') {
+      if (!Array.isArray(args?.tracks) || args.tracks.length === 0) throw new Error('tracks[] is required');
+      const mods = await getStreamModules();
+      const resolved = validateAndResolveOutputPath(args.outputPath, 'wav');
+      const trackInputs = args.tracks.map((track, idx) => {
+        let bytes;
+        if (typeof track.streamCode === 'string' && track.streamCode.trim()) {
+          bytes = mods.tmxStream.streamStringToBytes(track.streamCode.trim());
+        } else if (typeof track.tmxCode === 'string' && track.tmxCode.trim()) {
+          const states = mods.serializer.ProjectSerializer.deserialize(track.tmxCode.trim());
+          if (!states) throw new Error(`Track ${idx} has invalid tmxCode`);
+          bytes = mods.tmxStream.compileProjectToTmxStream(states, { loop: !!track.loop }).bytes;
+        } else if (typeof track.sfxPreset === 'string' && track.sfxPreset.trim()) {
+          bytes = mods.tmxStream.compileSfxToTmxStream({ preset: track.sfxPreset.trim() }).bytes;
+        } else {
+          throw new Error(`Track ${idx} requires streamCode, tmxCode, or sfxPreset`);
+        }
+        return {
+          id: track.id || `track-${idx}`,
+          bytes,
+          loop: !!track.loop,
+          gain: track.gain ?? 1.0,
+          startSeconds: track.startSeconds ?? 0,
+        };
+      });
+      const sampleRate = args.sampleRate ?? 44100;
+      const mixer = new mods.streamMixer.StreamMixer({
+        sampleRate,
+        maxVoices: args.maxVoices ?? 32,
+      });
+      const rendered = mixer.render(trackInputs, {
+        durationSeconds: args.durationSeconds,
+        normalize: args.normalize ?? true,
+      });
+      const wavBytes = mods.wavEncoder.encodeWav(rendered.left, rendered.right, sampleRate);
+      writeAudioAtomically(resolved.outputPath, Buffer.from(wavBytes));
+      return {
+        ok: true,
+        outputPath: resolved.outputPath,
+        format: 'wav',
+        byteLength: wavBytes.byteLength,
+        ...rendered.stats,
+      };
     }
     if (name === 'render_sfx' || name === 'render_bgm') {
       const { outputPath: rawOutputPath, format: reqFormat, ...rest } = args ?? {};
@@ -301,6 +493,7 @@ function createRuntimeBackend() {
       await instance.close();
       instancePromise = null;
       codecModulePromise = null;
+      streamModulesPromise = null;
     }
   };
 

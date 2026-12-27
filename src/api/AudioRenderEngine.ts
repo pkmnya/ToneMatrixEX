@@ -130,7 +130,7 @@ async function waitForReady(ready: Promise<void>): Promise<void> {
 }
 
 async function renderCompartmentAudio(comp: CompiledCompartment, renderSeconds: number): Promise<AudioBuffer> {
-  const { config, grid } = comp.state;
+  const { config, grid, sharps } = comp.state;
   const context = new Tone.OfflineContext(CHANNELS, renderSeconds, RATE);
   let chain: AudioChain | undefined;
   try {
@@ -151,7 +151,16 @@ async function renderCompartmentAudio(comp: CompiledCompartment, renderSeconds: 
       }
       const frequencies: number[] = [];
       for (let row = 0; row < NOTE_RANGE_ROWS[config.noteRange]; row++) {
-        if (grid[col][row]) frequencies.push(rowToFrequency(config.noteRange, row));
+        if (grid[col][row]) {
+          frequencies.push(
+            rowToFrequency(config.noteRange, row, {
+              transpose: config.transpose,
+              octaveOffset: config.octaveOffset,
+              fullChromatic: config.fullChromatic,
+              sharp: Boolean(sharps?.[col]?.[row]),
+            }),
+          );
+        }
       }
       if (frequencies.length) {
         chain.synthNode.triggerAttackRelease(frequencies, stepSeconds, col * stepSeconds, 1 / frequencies.length);
