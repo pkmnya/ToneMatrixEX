@@ -21,6 +21,7 @@ import { buildSunoReferenceSpec, exportSunoReferenceWav } from '../export/SunoEx
 import { compileProjectToTmxStream } from '../stream/TmxStream';
 import { compileAnimaleseToTmxStream, type AnimaleseVoicePreset } from '../stream/Animalese';
 import { StreamMixer } from '../stream/StreamMixer';
+import { loadBrowserSampleBank } from '../stream/SampleBank';
 import { encodeWav } from '../export/WavEncoder';
 import * as Tone from 'tone';
 import { AppConfig } from '../main_config';
@@ -760,12 +761,16 @@ export class App {
       }
     });
 
-    dialog.querySelector('#studio-export-wav')?.addEventListener('click', () => {
+    dialog.querySelector('#studio-export-wav')?.addEventListener('click', async () => {
       if (currentSpec.noteCount === 0) {
         setInlineStatus(t('app.studioEmptyWarn'));
         return;
       }
-      const { wavBytes, spec } = exportSunoReferenceWav(states, { neutralPiano: neutralCheck.checked });
+      const sampleBank = await loadBrowserSampleBank(import.meta.env.BASE_URL).catch(() => undefined);
+      const { wavBytes, spec } = exportSunoReferenceWav(states, {
+        neutralPiano: neutralCheck.checked,
+        sampleBank,
+      });
       const blob = new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');

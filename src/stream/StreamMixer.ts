@@ -10,7 +10,25 @@
 
 import { midiToFrequency } from '../core/ScaleBuilder';
 import type { FxType, WaveType } from '../core/types';
+import { pickSampleZone, type StreamSampleBank } from './SampleBank';
 import { TmxStreamReader } from './TmxStream';
+
+/**
+ * 2nd-order PolyBLEP residual for band-limited square and sawtooth synthesis.
+ * Suppresses upper-frequency aliasing harshness at O(1) cost per sample.
+ */
+export function polyBlep(t: number, dt: number): number {
+  if (dt <= 0 || dt >= 0.5) return 0;
+  if (t < dt) {
+    const x = t / dt;
+    return x + x - x * x - 1;
+  }
+  if (t > 1 - dt) {
+    const x = (t - 1) / dt;
+    return x * x + x + x + 1;
+  }
+  return 0;
+}
 
 export interface StreamTrackInput {
   id: string;
@@ -30,6 +48,7 @@ export interface StreamRenderStats {
   voicesPeakUsed: number;
   stolenVoices: number;
   decodedCommands: number;
+  sampledVoicesTriggered: number;
 }
 
 interface ChannelPatch {
@@ -65,6 +84,10 @@ interface ActiveVoice {
   pinkB0: number;
   pinkB1: number;
   pinkB2: number;
+  samplePcm: Float32Array | null;
+  samplePos: number;
+  samplePos2: number;
+  sampleStep: number;
   age: number;
 }
 
@@ -110,6 +133,10 @@ function makeVoice(): ActiveVoice {
     pinkB0: 0,
     pinkB1: 0,
     pinkB2: 0,
+    samplePcm: null,
+    samplePos: 0,
+    samplePos2: 0,
+    sampleStep: 1,
     age: 0,
   };
 }
@@ -121,6 +148,7 @@ function defaultPatches(): ChannelPatch[] {
 export class StreamMixer {
   readonly sampleRate: number;
   readonly maxVoices: number;
+  private sampleBank: StreamSampleBank | undefined;
   private voices: ActiveVoice[];
   private duckTarget = new Float32Array(16).fill(1.0);
   private duckCurrent = new Float32Array(16).fill(1.0);
@@ -134,10 +162,12 @@ export class StreamMixer {
   voicesPeakUsed = 0;
   stolenVoices = 0;
   decodedCommands = 0;
+  sampledVoicesTriggered = 0;
 
-  constructor(options?: { sampleRate?: number; maxVoices?: number }) {
+  constructor(options?: { sampleRate?: number; maxVoices?: number; sampleBank?: StreamSampleBank }) {
     this.sampleRate = options?.sampleRate ?? DEFAULT_SAMPLE_RATE;
     this.maxVoices = Math.max(4, Math.min(128, options?.maxVoices ?? 32));
+    this.sampleBank = options?.sampleBank;
     this.voices = Array.from({ length: this.maxVoices }, makeVoice);
     const delaySamples = Math.max(1, Math.round(this.sampleRate * 0.22));
     this.delayBufL = new Float32Array(delaySamples);
@@ -145,7 +175,10 @@ export class StreamMixer {
   }
 
   private resetState(): void {
-    for (let i = 0; i < this.voices.length; i++) this.voices[i].active = false;
+    for (let i = 0; i < this.voices.length; i++) {
+      this.voices[i].active = false;
+      this.voices[i].samplePcm = null;
+    }
     this.duckTarget.fill(1.0);
     this.duckCurrent.fill(1.0);
     this.duckHoldSamples.fill(0);
@@ -157,6 +190,7 @@ export class StreamMixer {
     this.voicesPeakUsed = 0;
     this.stolenVoices = 0;
     this.decodedCommands = 0;
+    this.sampledVoicesTriggered = 0;
   }
 
   private nextWhite(): number {
@@ -201,7 +235,18 @@ export class StreamMixer {
     const freq = midiToFrequency(midi);
     const isSustain = patch.fx === 'sustain';
     const isPunch = patch.fx === 'punch';
-    const relSec = isPunch ? 0.035 : isSustain ? 1.2 : patch.wave === 'piano' || patch.wave === 'musicbox' ? 0.55 : 0.14;
+
+    const zones =
+      patch.wave === 'piano'
+        ? this.sampleBank?.piano
+        : patch.wave === 'musicbox'
+          ? this.sampleBank?.musicbox
+          : undefined;
+    const picked = zones && zones.length > 0 ? pickSampleZone(zones, midi, this.sampleRate) : null;
+
+    const relSec = picked
+      ? isPunch ? 0.06 : isSustain ? 3.5 : 1.4
+      : isPunch ? 0.035 : isSustain ? 1.2 : patch.wave === 'piano' || patch.wave === 'musicbox' ? 0.55 : 0.14;
     const releaseSamples = Math.max(44, Math.round(relSec * this.sampleRate));
 
     v.active = true;
@@ -219,10 +264,29 @@ export class StreamMixer {
     v.cutStart = 2800;
     v.cutEnd = 1200;
     v.elapsed = 0;
-    v.totalSamples = Math.max(88, durSamples + releaseSamples);
-    v.attackSamples = Math.max(16, Math.round(0.004 * this.sampleRate));
-    v.releaseSamples = releaseSamples;
-    v.gain = Math.max(0, Math.min(1.5, patch.volume)) * vel * trackGain * 0.28;
+
+    if (picked) {
+      const maxFromSample = Math.max(88, Math.floor((picked.zone.pcm.length - 1) / picked.step));
+      v.samplePcm = picked.zone.pcm;
+      v.samplePos = 0;
+      v.samplePos2 = 0;
+      v.sampleStep = picked.step;
+      v.totalSamples = Math.min(maxFromSample, Math.max(88, durSamples + releaseSamples));
+      v.attackSamples = Math.max(8, Math.round(0.002 * this.sampleRate));
+      v.releaseSamples = Math.min(releaseSamples, v.totalSamples);
+      v.gain = Math.max(0, Math.min(1.5, patch.volume)) * vel * trackGain * 0.52;
+      this.sampledVoicesTriggered++;
+    } else {
+      v.samplePcm = null;
+      v.samplePos = 0;
+      v.samplePos2 = 0;
+      v.sampleStep = 1;
+      v.totalSamples = Math.max(88, durSamples + releaseSamples);
+      v.attackSamples = Math.max(16, Math.round(0.004 * this.sampleRate));
+      v.releaseSamples = releaseSamples;
+      v.gain = Math.max(0, Math.min(1.5, patch.volume)) * vel * trackGain * 0.28;
+    }
+
     v.sendDelay = patch.fx === 'pingpong' || patch.fx === 'sustain' || patch.fx === 'chorus' ? 0.28 : 0.04;
     v.brownState = 0;
     v.lpState = 0;
@@ -262,6 +326,7 @@ export class StreamMixer {
     v.brownState = 0;
     v.lpState = 0;
     v.bpState = 0;
+    v.samplePcm = null;
     v.age = ++this.ageCounter;
   }
 
@@ -298,6 +363,7 @@ export class StreamMixer {
     v.pinkB0 = 0;
     v.pinkB1 = 0;
     v.pinkB2 = 0;
+    v.samplePcm = null;
     v.age = ++this.ageCounter;
   }
 
@@ -475,12 +541,46 @@ export class StreamMixer {
               sample = (n - v.lpState) - v.bpState * 0.4;
             }
           }
+        } else if (v.samplePcm !== null) {
+          const pcm = v.samplePcm;
+          const idx = v.samplePos | 0;
+          if (idx + 1 >= pcm.length) {
+            v.active = false;
+            continue;
+          }
+          const frac = v.samplePos - idx;
+          sample = pcm[idx] + (pcm[idx + 1] - pcm[idx]) * frac;
+          v.samplePos += v.sampleStep;
+
+          if (v.fx === 'chorus') {
+            v.samplePos2 += v.sampleStep * 1.0045;
+            const idx2 = v.samplePos2 | 0;
+            if (idx2 + 1 < pcm.length) {
+              const frac2 = v.samplePos2 - idx2;
+              const s2 = pcm[idx2] + (pcm[idx2 + 1] - pcm[idx2]) * frac2;
+              sample = sample * 0.62 + s2 * 0.38;
+            }
+          } else if (v.fx === 'tremolo') {
+            v.lfoPhase = (v.lfoPhase + 6.5 / this.sampleRate) % 1;
+            sample *= 0.68 + 0.32 * Math.sin(2 * Math.PI * v.lfoPhase);
+          } else if (v.fx === 'phaser') {
+            v.lfoPhase = (v.lfoPhase + 1.8 / this.sampleRate) % 1;
+            const cut = 900 + 700 * Math.sin(2 * Math.PI * v.lfoPhase);
+            const alpha = Math.max(0.02, Math.min(0.85, (2 * Math.PI * cut) / (2 * Math.PI * cut + this.sampleRate)));
+            v.lpState += alpha * (sample - v.lpState);
+            sample = sample * 0.6 + (sample - v.lpState) * 0.4;
+          } else if (v.filterType === 'lowpass') {
+            const cut = v.cutStart + (v.cutEnd - v.cutStart) * progress;
+            const alpha = Math.max(0.01, Math.min(0.92, (2 * Math.PI * cut) / (2 * Math.PI * cut + this.sampleRate)));
+            v.lpState += alpha * (sample - v.lpState);
+            sample = v.lpState;
+          }
         } else {
           const freq = v.freqStart + (v.freqEnd - v.freqStart) * progress;
           const step = freq / this.sampleRate;
           v.phase = (v.phase + step) % 1;
           const p = v.phase;
-          const synthOsc = (ph: number): number => {
+          const synthOsc = (ph: number, dt: number): number => {
             if (v.kind === 'piano') {
               const decay = Math.exp(-progress * 3.4);
               return (Math.sin(2 * Math.PI * ph) * 0.7 + Math.sin(4 * Math.PI * ph) * 0.22 + Math.sin(6 * Math.PI * ph) * 0.08) * decay;
@@ -489,16 +589,22 @@ export class StreamMixer {
               const decay = Math.exp(-progress * 4.5);
               return (Math.sin(2 * Math.PI * ph) * 0.75 + Math.sin(6 * Math.PI * ph) * 0.25) * decay;
             }
-            if (v.wave === 'square') return ph < 0.5 ? 0.68 : -0.68;
-            if (v.wave === 'sawtooth') return 2 * ph - 1;
+            if (v.wave === 'square') {
+              const raw = ph < 0.5 ? 1 : -1;
+              return (raw + polyBlep(ph, dt) - polyBlep((ph + 0.5) % 1, dt)) * 0.68;
+            }
+            if (v.wave === 'sawtooth') {
+              return (2 * ph - 1) - polyBlep(ph, dt);
+            }
             if (v.wave === 'triangle') return 1 - 4 * Math.abs(Math.round(ph - 0.25) - (ph - 0.25));
             return Math.sin(2 * Math.PI * ph);
           };
 
-          sample = synthOsc(p);
+          sample = synthOsc(p, step);
           if (v.fx === 'chorus') {
-            v.phase2 = (v.phase2 + step * 1.0045) % 1;
-            sample = sample * 0.62 + synthOsc(v.phase2) * 0.38;
+            const step2 = step * 1.0045;
+            v.phase2 = (v.phase2 + step2) % 1;
+            sample = sample * 0.62 + synthOsc(v.phase2, step2) * 0.38;
           } else if (v.fx === 'tremolo') {
             v.lfoPhase = (v.lfoPhase + 6.5 / this.sampleRate) % 1;
             sample *= 0.68 + 0.32 * Math.sin(2 * Math.PI * v.lfoPhase);
@@ -578,6 +684,7 @@ export class StreamMixer {
         voicesPeakUsed: this.voicesPeakUsed,
         stolenVoices: this.stolenVoices,
         decodedCommands: this.decodedCommands,
+        sampledVoicesTriggered: this.sampledVoicesTriggered,
       },
     };
   }

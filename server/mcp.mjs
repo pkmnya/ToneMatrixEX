@@ -6,12 +6,16 @@
  */
 import path from 'node:path';
 import readline from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   startApiServer,
   validateAndResolveOutputPath,
   writeAudioAtomically,
 } from './index.mjs';
+import { loadNodeSampleBank } from './sampleBank.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 const PROTOCOL_VERSION = '2024-11-05';
 
@@ -115,6 +119,7 @@ export const MCP_TOOLS = [
         sampleRate: { type: 'integer', minimum: 8000, maximum: 96000 },
         maxVoices: { type: 'integer', minimum: 4, maximum: 128 },
         normalize: { type: 'boolean' },
+        useSamples: { type: 'boolean', description: 'Use real PCM sample tables for piano/musicbox when available (default true)' },
         outputPath: { type: 'string', description: 'Absolute .wav file path' },
       },
     },
@@ -134,6 +139,7 @@ export const MCP_TOOLS = [
         moodHint: { type: 'string' },
         genreHint: { type: 'string' },
         sampleRate: { type: 'integer', minimum: 8000, maximum: 96000 },
+        useSamples: { type: 'boolean', description: 'Use real piano/musicbox PCM sample tables (default true)' },
         outputPath: { type: 'string', description: 'Optional .wav destination path to synthesize and save the Suno reference audio' },
       },
     },
@@ -348,13 +354,15 @@ function createRuntimeBackend() {
       streamModulesPromise = Promise.all([
         instance.vite.ssrLoadModule('/src/stream/TmxStream.ts'),
         instance.vite.ssrLoadModule('/src/stream/StreamMixer.ts'),
+        instance.vite.ssrLoadModule('/src/stream/SampleBank.ts'),
         instance.vite.ssrLoadModule('/src/stream/Animalese.ts'),
         instance.vite.ssrLoadModule('/src/codec/ProjectSerializer.ts'),
         instance.vite.ssrLoadModule('/src/export/WavEncoder.ts'),
         instance.vite.ssrLoadModule('/src/export/SunoExporter.ts'),
-      ]).then(([tmxStream, streamMixer, animalese, serializer, wavEncoder, sunoExporter]) => ({
+      ]).then(([tmxStream, streamMixer, sampleBankMod, animalese, serializer, wavEncoder, sunoExporter]) => ({
         tmxStream,
         streamMixer,
+        sampleBankMod,
         animalese,
         serializer,
         wavEncoder,
@@ -467,9 +475,12 @@ function createRuntimeBackend() {
         };
       });
       const sampleRate = args.sampleRate ?? 44100;
+      const sampleBank =
+        args.useSamples === false ? undefined : await loadNodeSampleBank(PROJECT_ROOT, mods.sampleBankMod);
       const mixer = new mods.streamMixer.StreamMixer({
         sampleRate,
         maxVoices: args.maxVoices ?? 32,
+        sampleBank,
       });
       const rendered = mixer.render(trackInputs, {
         durationSeconds: args.durationSeconds,
@@ -511,7 +522,9 @@ function createRuntimeBackend() {
       };
       if (typeof args?.outputPath === 'string' && args.outputPath.trim()) {
         const resolved = validateAndResolveOutputPath(args.outputPath, 'wav');
-        const { wavBytes, spec, stats } = mods.sunoExporter.exportSunoReferenceWav(states, sunoOpts);
+        const sampleBank =
+          args?.useSamples === false ? undefined : await loadNodeSampleBank(PROJECT_ROOT, mods.sampleBankMod);
+        const { wavBytes, spec, stats } = mods.sunoExporter.exportSunoReferenceWav(states, { ...sunoOpts, sampleBank });
         writeAudioAtomically(resolved.outputPath, Buffer.from(wavBytes));
         return {
           ok: true,

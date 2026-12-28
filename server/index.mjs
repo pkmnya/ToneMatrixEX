@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createServer as createViteServer } from 'vite';
 import { HeadlessRenderWorker } from './cdpBrowser.mjs';
+import { loadNodeSampleBank } from './sampleBank.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -105,14 +106,16 @@ export async function startApiServer(options = {}) {
         vite.ssrLoadModule('/src/api/TmxCodecHelper.ts'),
         vite.ssrLoadModule('/src/stream/TmxStream.ts'),
         vite.ssrLoadModule('/src/stream/StreamMixer.ts'),
+        vite.ssrLoadModule('/src/stream/SampleBank.ts'),
         vite.ssrLoadModule('/src/stream/Animalese.ts'),
         vite.ssrLoadModule('/src/codec/ProjectSerializer.ts'),
         vite.ssrLoadModule('/src/export/SunoExporter.ts'),
         vite.ssrLoadModule('/src/export/WavEncoder.ts'),
-      ]).then(([codecHelper, tmxStream, streamMixer, animalese, serializer, sunoExporter, wavEncoder]) => ({
+      ]).then(([codecHelper, tmxStream, streamMixer, sampleBankMod, animalese, serializer, sunoExporter, wavEncoder]) => ({
         codecHelper,
         tmxStream,
         streamMixer,
+        sampleBankMod,
         animalese,
         serializer,
         sunoExporter,
@@ -247,7 +250,8 @@ export async function startApiServer(options = {}) {
           return sendJson(res, 200, { ok: true, spec });
         }
         const resolvedTarget = rawOutputPath ? validateAndResolveOutputPath(rawOutputPath, 'wav') : null;
-        const { wavBytes, spec, stats } = mods.sunoExporter.exportSunoReferenceWav(states, sunoOpts);
+        const sampleBank = body?.useSamples === false ? undefined : await loadNodeSampleBank(PROJECT_ROOT, mods.sampleBankMod);
+        const { wavBytes, spec, stats } = mods.sunoExporter.exportSunoReferenceWav(states, { ...sunoOpts, sampleBank });
         const buf = Buffer.from(wavBytes);
         if (resolvedTarget) {
           writeAudioAtomically(resolvedTarget.outputPath, buf);

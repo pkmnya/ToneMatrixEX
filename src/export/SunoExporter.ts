@@ -13,6 +13,7 @@ import { midiToNoteName, rowToMidi } from '../core/ScaleBuilder';
 import type { CompartmentState, FxType, WaveType } from '../core/types';
 import { NOTE_RANGE_ROWS } from '../core/types';
 import { StreamMixer, type StreamRenderStats } from '../stream/StreamMixer';
+import type { StreamSampleBank } from '../stream/SampleBank';
 import { compileProjectToTmxStream } from '../stream/TmxStream';
 import { encodeWav } from './WavEncoder';
 
@@ -23,6 +24,7 @@ export interface SunoExportOptions {
   moodHint?: string;
   genreHint?: string;
   sampleRate?: number;
+  sampleBank?: StreamSampleBank;
 }
 
 export interface SunoReferenceSpec {
@@ -290,7 +292,7 @@ export function exportSunoReferenceWav(
   const { spec, compiled } = buildSunoReferenceInternal(compartments, options);
 
   const sampleRate = options?.sampleRate ?? 44100;
-  const mixer = new StreamMixer({ sampleRate, maxVoices: 32 });
+  const mixer = new StreamMixer({ sampleRate, maxVoices: 32, sampleBank: options?.sampleBank });
   const rendered = mixer.render(
     [{ id: 'suno-ref', bytes: compiled.bytes, loop: spec.repeatCycles > 1, gain: 1.0 }],
     { durationSeconds: spec.targetDurationSeconds, normalize: true },
