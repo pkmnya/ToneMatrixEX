@@ -77,31 +77,53 @@ const PENTATONIC_MIDI_ASC = PENTATONIC_NOTES_ASC.map(parseNoteMidi);
 const DIATONIC_MIDI_ASC = DIATONIC_NOTES_ASC.map(parseNoteMidi);
 const CHROMATIC_MIDI_ASC = CHROMATIC_NOTES_ASC.map(parseNoteMidi);
 
-export function scaleShiftSemitones(options?: ScaleOptions): number {
+const _midiCache = new Map<string, readonly number[]>();
+const _noteCache = new Map<string, readonly string[]>();
+
+function normalizeWindowShift(options?: ScaleOptions): number {
   if (!options) return 0;
   const tr = Number.isFinite(options.transpose) ? Math.round(options.transpose!) : 0;
   const oct = Number.isFinite(options.octaveOffset) ? Math.round(options.octaveOffset!) : 0;
-  const sharp = options.sharp ? 1 : 0;
-  return tr + oct * 12 + sharp;
+  return tr + oct * 12;
 }
 
-export function getScaleMidi(range: NoteRange, options?: ScaleOptions): number[] {
-  const shift = scaleShiftSemitones(options);
+export function scaleShiftSemitones(options?: ScaleOptions): number {
+  if (!options) return 0;
+  return normalizeWindowShift(options) + (options.sharp ? 1 : 0);
+}
+
+function getScaleMidiCached(range: NoteRange, options?: ScaleOptions): readonly number[] {
+  const windowShift = normalizeWindowShift(options);
+  const fullChrom = range === 'chromatic' && Boolean(options?.fullChromatic);
+  const sharp = Boolean(options?.sharp);
+  const key = `${range}|${windowShift}|${fullChrom ? 1 : 0}|${sharp ? 1 : 0}`;
+  const cached = _midiCache.get(key);
+  if (cached) return cached;
+
   let asc: number[];
-  if (range === 'chromatic' && options?.fullChromatic) {
-    // 32 contiguous semitones anchored at C4 (MIDI 60) + shift (covers C4..G6 by default)
-    const baseStart = clampMidi(60 + shift);
+  if (fullChrom) {
+    // 32 contiguous semitones anchored at C4 (MIDI 60) + windowShift; clamp window first,
+    // then apply per-cell +1 sharp independently so high rows below MIDI 119 still sharpen.
+    const baseStart = clampMidi(60 + windowShift);
     const maxStart = 119 - 31;
     const start = Math.min(baseStart, maxStart);
-    asc = Array.from({ length: 32 }, (_, i) => start + i);
+    asc = Array.from({ length: 32 }, (_, i) => (sharp ? clampMidi(start + i + 1) : start + i));
   } else {
     const base =
       range === 'pentatonic' ? PENTATONIC_MIDI_ASC :
       range === 'diatonic' ? DIATONIC_MIDI_ASC :
       CHROMATIC_MIDI_ASC;
-    asc = shift === 0 ? [...base] : base.map((m) => clampMidi(m + shift));
+    const totalShift = windowShift + (sharp ? 1 : 0);
+    asc = totalShift === 0 ? [...base] : base.map((m) => clampMidi(m + totalShift));
   }
-  return asc.reverse();
+  const desc = asc.reverse();
+  if (_midiCache.size > 512) _midiCache.clear();
+  _midiCache.set(key, desc);
+  return desc;
+}
+
+export function getScaleMidi(range: NoteRange, options?: ScaleOptions): number[] {
+  return [...getScaleMidiCached(range, options)];
 }
 
 /**
@@ -109,14 +131,26 @@ export function getScaleMidi(range: NoteRange, options?: ScaleOptions): number[]
  * Index 0 = highest pitch (top of grid), last index = lowest pitch.
  */
 export function getScaleNotes(range: NoteRange, options?: ScaleOptions): string[] {
-  if (!options || (!options.transpose && !options.octaveOffset && !options.fullChromatic && !options.sharp)) {
+  const windowShift = normalizeWindowShift(options);
+  const fullChrom = range === 'chromatic' && Boolean(options?.fullChromatic);
+  const sharp = Boolean(options?.sharp);
+  const key = `${range}|${windowShift}|${fullChrom ? 1 : 0}|${sharp ? 1 : 0}`;
+  const cached = _noteCache.get(key);
+  if (cached) return [...cached];
+
+  let notes: string[];
+  if (windowShift === 0 && !fullChrom && !sharp) {
     switch (range) {
-      case 'pentatonic': return [...PENTATONIC_NOTES_ASC].reverse();
-      case 'diatonic':   return [...DIATONIC_NOTES_ASC].reverse();
-      case 'chromatic':  return [...CHROMATIC_NOTES_ASC].reverse();
+      case 'pentatonic': notes = [...PENTATONIC_NOTES_ASC].reverse(); break;
+      case 'diatonic':   notes = [...DIATONIC_NOTES_ASC].reverse(); break;
+      case 'chromatic':  notes = [...CHROMATIC_NOTES_ASC].reverse(); break;
     }
+  } else {
+    notes = getScaleMidiCached(range, options).map(midiToNoteName);
   }
-  return getScaleMidi(range, options).map(midiToNoteName);
+  if (_noteCache.size > 512) _noteCache.clear();
+  _noteCache.set(key, notes);
+  return [...notes];
 }
 
 /** Convert a note name like "C#4" or "G3" to Hz */
@@ -131,7 +165,7 @@ export function noteToFrequency(noteName: string): number {
 
 /** Returns MIDI note number (0..127) for grid row `row` with optional scale/sharp modifiers. */
 export function rowToMidi(range: NoteRange, row: number, options?: ScaleOptions): number {
-  const midis = getScaleMidi(range, options);
+  const midis = getScaleMidiCached(range, options);
   return midis[row] ?? midis[midis.length - 1];
 }
 
@@ -145,12 +179,28 @@ export function rowToFrequency(range: NoteRange, row: number, options?: ScaleOpt
 
 /** Returns the note name (e.g., 'C4') for grid row `row` */
 export function rowToNoteName(range: NoteRange, row: number, options?: ScaleOptions): string {
-  const notes = getScaleNotes(range, options);
-  return notes[row] ?? notes[notes.length - 1];
+  const windowShift = normalizeWindowShift(options);
+  const fullChrom = range === 'chromatic' && Boolean(options?.fullChromatic);
+  const sharp = Boolean(options?.sharp);
+  const key = `${range}|${windowShift}|${fullChrom ? 1 : 0}|${sharp ? 1 : 0}`;
+  let cached = _noteCache.get(key);
+  if (!cached) {
+    getScaleNotes(range, options);
+    cached = _noteCache.get(key)!;
+  }
+  return cached[row] ?? cached[cached.length - 1];
 }
 
 /** Returns a short display label for a row (used on grid Y-axis labels) */
 export function rowToNoteLabel(range: NoteRange, row: number, options?: ScaleOptions): string {
-  const notes = getScaleNotes(range, options);
-  return notes[row] ?? '';
+  const windowShift = normalizeWindowShift(options);
+  const fullChrom = range === 'chromatic' && Boolean(options?.fullChromatic);
+  const sharp = Boolean(options?.sharp);
+  const key = `${range}|${windowShift}|${fullChrom ? 1 : 0}|${sharp ? 1 : 0}`;
+  let cached = _noteCache.get(key);
+  if (!cached) {
+    getScaleNotes(range, options);
+    cached = _noteCache.get(key)!;
+  }
+  return cached[row] ?? '';
 }

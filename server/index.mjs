@@ -97,6 +97,47 @@ export async function startApiServer(options = {}) {
   });
 
   let worker = null;
+  let zeroBrowserModsPromise = null;
+
+  const loadZeroBrowserModules = () => {
+    if (!zeroBrowserModsPromise) {
+      zeroBrowserModsPromise = Promise.all([
+        vite.ssrLoadModule('/src/api/TmxCodecHelper.ts'),
+        vite.ssrLoadModule('/src/stream/TmxStream.ts'),
+        vite.ssrLoadModule('/src/stream/StreamMixer.ts'),
+        vite.ssrLoadModule('/src/stream/Animalese.ts'),
+        vite.ssrLoadModule('/src/codec/ProjectSerializer.ts'),
+        vite.ssrLoadModule('/src/export/SunoExporter.ts'),
+        vite.ssrLoadModule('/src/export/WavEncoder.ts'),
+      ]).then(([codecHelper, tmxStream, streamMixer, animalese, serializer, sunoExporter, wavEncoder]) => ({
+        codecHelper,
+        tmxStream,
+        streamMixer,
+        animalese,
+        serializer,
+        sunoExporter,
+        wavEncoder,
+      }));
+    }
+    return zeroBrowserModsPromise;
+  };
+
+  const resolveProjectStates = async (body) => {
+    const mods = await loadZeroBrowserModules();
+    if (typeof body?.tmxCode === 'string' && body.tmxCode.trim()) {
+      const code = body.tmxCode.trim();
+      const states = mods.serializer.ProjectSerializer.deserialize(code);
+      if (!states) throw Object.assign(new Error('Invalid tmxCode format'), { statusCode: 400 });
+      return { states, sourceCode: code, mods };
+    }
+    if (Array.isArray(body?.compartments) && body.compartments.length > 0) {
+      const encoded = mods.codecHelper.encodeBgmToTmx({ compartments: body.compartments });
+      const states = mods.serializer.ProjectSerializer.deserialize(encoded.tmxCode);
+      if (!states) throw Object.assign(new Error('Failed to decode compiled compartments'), { statusCode: 400 });
+      return { states, sourceCode: encoded.tmxCode, mods };
+    }
+    throw Object.assign(new Error('Either tmxCode or non-empty compartments[] is required'), { statusCode: 400 });
+  };
 
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url ?? '/', `http://${host}:${port}`);
@@ -111,24 +152,115 @@ export async function startApiServer(options = {}) {
           port: server.address().port,
           workerReady: worker?.isReady ?? false,
           formats: ['wav', 'mp3'],
-          modes: ['bgm', 'sfx'],
+          modes: ['bgm', 'sfx', 'stream', 'animalese', 'suno'],
         });
       }
 
       if (req.method === 'GET' && pathname === '/api/presets') {
-        const sfxPresets = await worker.getPresets();
+        const { codecHelper } = await loadZeroBrowserModules();
         return sendJson(res, 200, {
           ok: true,
-          waveTypes: ['sine', 'sawtooth', 'square', 'triangle', 'piano', 'musicbox', 'noise', 'drum'],
-          fxTypes: ['none', 'sustain', 'pingpong', 'chorus', 'phaser', 'tremolo', 'punch', 'drop', 'rise'],
-          noteRanges: {
-            pentatonic: { rows: 16, notes: 'C4..C7 pentatonic' },
-            diatonic: { rows: 24, notes: 'C4..E7 diatonic' },
-            chromatic: { rows: 32, notes: 'C3..D#4 chromatic + E4..F6 diatonic' },
-          },
-          mixModes: ['relay', 'layer'],
-          formats: ['wav', 'mp3'],
-          sfxPresets,
+          ...codecHelper.getAudioCapabilities(),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/stream/compile') {
+        const body = await readJsonBody(req);
+        const { states, sourceCode, mods } = await resolveProjectStates(body);
+        const compiled = mods.tmxStream.compileProjectToTmxStream(states, {
+          loop: body?.loop ?? true,
+          ticksPerSec: body?.ticksPerSec,
+        });
+        return sendJson(res, 200, {
+          ok: true,
+          streamCode: compiled.streamCode,
+          byteLength: compiled.bytes.byteLength,
+          ticksPerSec: compiled.ticksPerSec,
+          totalTicks: compiled.totalTicks,
+          eventCount: compiled.eventCount,
+          sourceLength: sourceCode.length,
+          compressionRatio: Number((compiled.bytes.byteLength / Math.max(1, sourceCode.length)).toFixed(3)),
+        });
+      }
+
+      if (req.method === 'POST' && pathname === '/api/animalese') {
+        const body = await readJsonBody(req);
+        if (typeof body?.text !== 'string' || !body.text.trim()) {
+          return sendJson(res, 400, { ok: false, error: 'text must be a non-empty string' });
+        }
+        const mods = await loadZeroBrowserModules();
+        const compiled = mods.animalese.compileAnimaleseToTmxStream(body.text, {
+          preset: body.preset,
+          basePitchHz: body.basePitchHz,
+          speed: body.speed,
+          ch: body.ch,
+          duckBgmMask: body.duckBgmMask,
+        });
+        const payload = {
+          ok: true,
+          streamCode: compiled.streamCode,
+          byteLength: compiled.bytes.byteLength,
+          syllableCount: compiled.syllableCount,
+          durationSeconds: Number(compiled.durationSeconds.toFixed(3)),
+        };
+        const rawOutputPath = body?.outputPath;
+        const wantAudio = Boolean(body?.returnBase64) || (typeof rawOutputPath === 'string' && rawOutputPath.trim().length > 0);
+        if (wantAudio) {
+          const resolvedTarget = rawOutputPath ? validateAndResolveOutputPath(rawOutputPath, 'wav') : null;
+          const sampleRate = body?.sampleRate ?? 44100;
+          const mixer = new mods.streamMixer.StreamMixer({ sampleRate, maxVoices: 16 });
+          const rendered = mixer.render(
+            [{ id: 'animalese', bytes: compiled.bytes, loop: false, gain: 1.0 }],
+            { durationSeconds: compiled.durationSeconds + 0.15, normalize: true },
+          );
+          const wavBytes = mods.wavEncoder.encodeWav(rendered.left, rendered.right, sampleRate);
+          const buf = Buffer.from(wavBytes);
+          if (resolvedTarget) {
+            writeAudioAtomically(resolvedTarget.outputPath, buf);
+            payload.outputPath = resolvedTarget.outputPath;
+          }
+          payload.wavBytes = wavBytes.byteLength;
+          payload.peakDbfs = rendered.stats.peakDbfs;
+          payload.rmsDbfs = rendered.stats.rmsDbfs;
+          if (body?.returnBase64 || !resolvedTarget) {
+            payload.audioBase64 = buf.toString('base64');
+          }
+        }
+        return sendJson(res, 200, payload);
+      }
+
+      if (req.method === 'POST' && pathname === '/api/suno') {
+        const body = await readJsonBody(req);
+        const { states, mods } = await resolveProjectStates(body);
+        const sunoOpts = {
+          neutralPiano: body?.neutralPiano ?? true,
+          targetMinSeconds: body?.targetMinSeconds,
+          maxSeconds: body?.maxSeconds,
+          moodHint: body?.moodHint,
+          genreHint: body?.genreHint,
+          sampleRate: body?.sampleRate,
+        };
+        const rawOutputPath = body?.outputPath;
+        const wantAudio = Boolean(body?.returnBase64) || (typeof rawOutputPath === 'string' && rawOutputPath.trim().length > 0);
+        if (!wantAudio) {
+          const spec = mods.sunoExporter.buildSunoReferenceSpec(states, sunoOpts);
+          return sendJson(res, 200, { ok: true, spec });
+        }
+        const resolvedTarget = rawOutputPath ? validateAndResolveOutputPath(rawOutputPath, 'wav') : null;
+        const { wavBytes, spec, stats } = mods.sunoExporter.exportSunoReferenceWav(states, sunoOpts);
+        const buf = Buffer.from(wavBytes);
+        if (resolvedTarget) {
+          writeAudioAtomically(resolvedTarget.outputPath, buf);
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          outputPath: resolvedTarget?.outputPath ?? null,
+          format: 'wav',
+          byteLength: wavBytes.byteLength,
+          peakDbfs: stats.peakDbfs,
+          rmsDbfs: stats.rmsDbfs,
+          spec,
+          ...(body?.returnBase64 || !resolvedTarget ? { audioBase64: buf.toString('base64') } : {}),
         });
       }
 
@@ -223,9 +355,12 @@ if (isEntrypoint) {
 
   const instance = await startApiServer({ port, host, eagerBoot: true });
   console.log(`ToneMatrixEX Audio API listening on http://${instance.host}:${instance.port}`);
-  console.log(`Health:  GET  http://${instance.host}:${instance.port}/health`);
-  console.log(`Presets: GET  http://${instance.host}:${instance.port}/api/presets`);
-  console.log(`Render:  POST http://${instance.host}:${instance.port}/api/render`);
+  console.log(`Health:    GET  http://${instance.host}:${instance.port}/health`);
+  console.log(`Presets:   GET  http://${instance.host}:${instance.port}/api/presets`);
+  console.log(`Render:    POST http://${instance.host}:${instance.port}/api/render`);
+  console.log(`Stream:    POST http://${instance.host}:${instance.port}/api/stream/compile`);
+  console.log(`Animalese: POST http://${instance.host}:${instance.port}/api/animalese`);
+  console.log(`Suno:      POST http://${instance.host}:${instance.port}/api/suno`);
 
   const shutdown = async () => {
     await instance.close();

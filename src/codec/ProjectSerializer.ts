@@ -113,39 +113,46 @@ function encodeSparseSharps(grid: boolean[][], sharps: boolean[][] | undefined, 
   return tokens.join('.');
 }
 
-function decodeSparseSharps(raw: string, grid: boolean[][], width: number, rows: number): boolean[][] {
+function validateSparseSharpsSyntax(raw: string, width: number, rows: number): void {
+  if (!raw) return;
   if (!/^[0-9a-z]+-[0-9a-z]+(?:\.[0-9a-z]+-[0-9a-z]+)*$/i.test(raw)) {
     throw new Error('Invalid sparse sharps token');
   }
-  const sharps = Array.from({ length: width }, () => new Array<boolean>(rows).fill(false));
-  for (const pair of raw.split('.')) {
+  const pairs = raw.split('.');
+  if (pairs.length > width * rows) {
+    throw new Error('Sharp token count exceeds grid capacity');
+  }
+  const seen = new Set<number>();
+  for (const pair of pairs) {
     const [cStr, rStr] = pair.split('-');
     const c = parseInt(cStr, 36);
     const r = parseInt(rStr, 36);
     if (!Number.isInteger(c) || !Number.isInteger(r) || c < 0 || c >= width || r < 0 || r >= rows) {
       throw new Error('Sharp index out of bounds');
     }
+    const key = c * rows + r;
+    if (seen.has(key)) throw new Error('Duplicate sharp token');
+    seen.add(key);
+  }
+}
+
+function decodeSparseSharps(raw: string, grid: boolean[][], width: number, rows: number): boolean[][] {
+  validateSparseSharpsSyntax(raw, width, rows);
+  const sharps = Array.from({ length: width }, () => new Array<boolean>(rows).fill(false));
+  for (const pair of raw.split('.')) {
+    const [cStr, rStr] = pair.split('-');
+    const c = parseInt(cStr, 36);
+    const r = parseInt(rStr, 36);
     if (grid[c]?.[r]) sharps[c][r] = true;
   }
   return sharps;
-}
-
-function hasAnySharps(comp: CompartmentState): boolean {
-  const s = comp.sharps;
-  if (!s) return false;
-  for (let c = 0; c < comp.config.width; c++) {
-    for (let r = 0; r < NOTE_RANGE_ROWS[comp.config.noteRange]; r++) {
-      if (s[c]?.[r] && comp.grid[c]?.[r]) return true;
-    }
-  }
-  return false;
 }
 
 export class ProjectSerializer {
   static serialize(compartments: readonly CompartmentState[]): string {
     const version = VERSION_V5;
 
-    const parts = compartments.map((c) => {
+    const parts = compartments.map((c, idx) => {
       const { config, grid, sharps } = c;
       const rows = NOTE_RANGE_ROWS[config.noteRange];
       const hex = BitmapCodec.encode(grid, config.width, rows);
@@ -158,7 +165,7 @@ export class ProjectSerializer {
         config.volume.toFixed(2),
         config.panelWidth.toString(),
         FX_TYPE_TO_CODE[config.fxType],
-        config.isParallel ? '1' : '0',
+        idx > 0 && config.isParallel ? '1' : '0',
         String(Math.max(-12, Math.min(12, Math.round(config.transpose ?? 0)))),
         String(Math.max(-2, Math.min(2, Math.round(config.octaveOffset ?? 0)))),
         config.fullChromatic ? '1' : '0',
@@ -218,6 +225,10 @@ export class ProjectSerializer {
             hex.length !== BitmapCodec.encodedLength(width, rows) || !/^[0-9a-f]+$/i.test(hex)) {
           throw new Error('Invalid bitmap or project budget exceeded');
         }
+        if (isV5 && fields.length === 14 && !sharpToken) {
+          throw new Error('Empty sparse sharps field');
+        }
+        validateSparseSharpsSyntax(sharpToken, width, rows);
         return {
           noteRange,
           waveType,

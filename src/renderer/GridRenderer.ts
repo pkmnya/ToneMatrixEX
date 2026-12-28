@@ -8,7 +8,7 @@
  */
 
 import type { CompartmentState } from '../core/types';
-import { rowToNoteLabel } from '../core/ScaleBuilder';
+import { getScaleNotes } from '../core/ScaleBuilder';
 
 // ---- Visual constants ----
 const CELL_SIZE     = 20;    // px per cell (adaptive)
@@ -29,6 +29,8 @@ const COLOR = {
   cellSharpGlow:'rgba(255,179,0,0.42)',
   cursor:       'rgba(0,229,255,0.15)',
   cursorLine:   'rgba(0,229,255,0.7)',
+  recCursor:    'rgba(255,179,0,0.14)',
+  recLine:      'rgba(255,179,0,0.78)',
   labelText:    'rgba(255,255,255,0.4)',
   labelActive:  'rgba(0,229,255,0.9)',
   headerText:   'rgba(255,255,255,0.25)',
@@ -56,6 +58,7 @@ export class GridRenderer {
   private _dirty = true;
   private _destroyed = false;
   private _geometry = '';
+  private _recColumn: number | null = null;
 
   constructor(canvas: HTMLCanvasElement, events: GridRendererEvents) {
     this.canvas = canvas;
@@ -73,6 +76,12 @@ export class GridRenderer {
     this.state = state;
     const geometry = `${state.config.width}:${state.grid[0]?.length}:${state.config.noteRange}`;
     if (geometry !== this._geometry) { this._geometry = geometry; this._recalcCellSize(); }
+    this.markDirty();
+  }
+
+  setRecColumn(col: number | null): void {
+    if (this._recColumn === col) return;
+    this._recColumn = col;
     this.markDirty();
   }
 
@@ -159,6 +168,15 @@ export class GridRenderer {
     const gridLeft = LABEL_WIDTH;
     const gridTop  = HEADER_HEIGHT;
 
+    // ---- Step-recording cursor highlight ----
+    if (this._recColumn !== null && this._recColumn >= 0 && this._recColumn < cols) {
+      const rx = gridLeft + this._recColumn * (cs + GAP);
+      ctx.fillStyle = COLOR.recCursor;
+      ctx.fillRect(rx, gridTop, cs, rows * (cs + GAP) - GAP);
+      ctx.fillStyle = COLOR.recLine;
+      ctx.fillRect(rx, gridTop, 2, rows * (cs + GAP) - GAP);
+    }
+
     // ---- Column cursor highlight ----
     if (currentColumn >= 0 && currentColumn < cols) {
       const cx = gridLeft + currentColumn * (cs + GAP);
@@ -208,15 +226,15 @@ export class GridRenderer {
     // ---- Note labels (left column) ----
     ctx.font      = `${Math.min(10, cs - 2)}px Inter, system-ui, sans-serif`;
     ctx.textAlign = 'right';
-    const scaleOpts = {
+    const scaleNotes = getScaleNotes(config.noteRange, {
       transpose: config.transpose,
       octaveOffset: config.octaveOffset,
       fullChromatic: config.fullChromatic,
-    };
+    });
     for (let r = 0; r < rows; r++) {
       const y  = gridTop + r * (cs + GAP);
       const cy = y + cs / 2;
-      const label = rowToNoteLabel(config.noteRange, r, scaleOpts);
+      const label = scaleNotes[r] ?? '';
       const isActive = currentColumn >= 0 && (grid[currentColumn]?.[r] ?? false);
       ctx.fillStyle = isActive ? COLOR.labelActive : COLOR.labelText;
       ctx.fillText(label, LABEL_WIDTH - 4, cy + 3.5);

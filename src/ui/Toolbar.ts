@@ -35,18 +35,6 @@ export class Toolbar {
     const installBtn = this.el.querySelector('#btn-install-pwa') as HTMLButtonElement;
     if (installBtn) installBtn.textContent = '⬇ ' + t('toolbar.installApp');
 
-    const saveBtn = this.el.querySelector('#btn-save') as HTMLButtonElement;
-    if (saveBtn) {
-      saveBtn.textContent = t('toolbar.save');
-      saveBtn.title = t('toolbar.saveTitle');
-    }
-
-    const loadBtn = this.el.querySelector('#btn-load') as HTMLButtonElement;
-    if (loadBtn) {
-      loadBtn.textContent = t('toolbar.load');
-      loadBtn.title = t('toolbar.loadTitle');
-    }
-
     if (this._exportBtn && !this._exportBtn.disabled) {
       this._exportBtn.textContent = t('toolbar.exportMp3');
     }
@@ -202,8 +190,15 @@ export class Toolbar {
 
   private _showToast(msg: string): void {
     if (this._destroyed) return;
+    if (this.el.isConnected) {
+      this.el.dispatchEvent(new CustomEvent('app:toast', { detail: { message: msg }, bubbles: true }));
+      return;
+    }
+    if (document.querySelector?.('dialog[open]')) return;
     const toast = document.createElement('div');
     toast.className = 'toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
     toast.textContent = msg;
     document.body.appendChild(toast);
     requestAnimationFrame(() => toast.classList.add('toast--visible'));

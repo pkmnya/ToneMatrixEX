@@ -1,16 +1,16 @@
 import { getScaleNotes, noteToFrequency, type ScaleOptions } from '../core/ScaleBuilder';
 import type { NoteRange } from '../core/types';
 
-const FLAT_TO_SHARP: Record<string, string> = {
-  Db: 'C#',
-  Eb: 'D#',
-  Fb: 'E',
-  Gb: 'F#',
-  Ab: 'G#',
-  Bb: 'A#',
-  Cb: 'B',
-  'E#': 'F',
-  'B#': 'C',
+const ENHARMONIC_MAP: Record<string, { name: string; octaveDelta: number }> = {
+  Db:   { name: 'C#', octaveDelta: 0 },
+  Eb:   { name: 'D#', octaveDelta: 0 },
+  Fb:   { name: 'E',  octaveDelta: 0 },
+  Gb:   { name: 'F#', octaveDelta: 0 },
+  Ab:   { name: 'G#', octaveDelta: 0 },
+  Bb:   { name: 'A#', octaveDelta: 0 },
+  Cb:   { name: 'B',  octaveDelta: -1 },
+  'E#': { name: 'F',  octaveDelta: 0 },
+  'B#': { name: 'C',  octaveDelta: 1 },
 };
 
 const SEMITONE_INDEX: Record<string, number> = {
@@ -18,15 +18,17 @@ const SEMITONE_INDEX: Record<string, number> = {
   'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11,
 };
 
-/** Normalize flat/enharmonic note spellings (e.g., Bb4 -> A#4, c5 -> C5). */
+/** Normalize flat/enharmonic note spellings (e.g., Bb4 -> A#4, Cb4 -> B3, B#4 -> C5, c5 -> C5). */
 export function normalizeNoteName(raw: string): string {
   const m = raw.trim().match(/^([A-Ga-g])([#b]?)(-?\d+)$/);
   if (!m) throw new Error(`Invalid note name: "${raw}"`);
   const letter = m[1].toUpperCase();
   const accidental = m[2];
-  const octave = parseInt(m[3], 10);
+  let octave = parseInt(m[3], 10);
   const combined = `${letter}${accidental}`;
-  const canonical = FLAT_TO_SHARP[combined] ?? combined;
+  const mapped = ENHARMONIC_MAP[combined];
+  const canonical = mapped ? mapped.name : combined;
+  if (mapped) octave += mapped.octaveDelta;
   if (!(canonical in SEMITONE_INDEX)) {
     throw new Error(`Unsupported note name: "${raw}"`);
   }
@@ -69,7 +71,7 @@ export function mapNoteToRow(
   }
 
   const targetMidi = noteToMidi(normalized);
-  if (!freePitch && scaleOptions?.allowSharpAccidental) {
+  if (scaleOptions?.allowSharpAccidental) {
     for (let r = 0; r < scaleNotes.length; r++) {
       if (noteToMidi(scaleNotes[r]) + 1 === targetMidi) {
         return {

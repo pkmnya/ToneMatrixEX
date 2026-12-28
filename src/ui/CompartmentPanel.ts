@@ -34,7 +34,12 @@ export class CompartmentPanel {
   private _endResize: (() => void) | null = null;
   private _stepCursor = 0;
   private _kbRec = false;
+  private _kbBtn: HTMLButtonElement | null = null;
+  private _padBtn: HTMLButtonElement | null = null;
   private _onKeyDownBound: ((e: KeyboardEvent) => void) | null = null;
+  private _onKbRecActivateBound: ((e: Event) => void) | null = null;
+
+  get isKbRecActive(): boolean { return this._kbRec; }
 
   constructor(compartmentId: string, initialState = appStore.getState(compartmentId)) {
     this._id = compartmentId;
@@ -65,6 +70,10 @@ export class CompartmentPanel {
     if (this._onKeyDownBound) {
       window.removeEventListener('keydown', this._onKeyDownBound);
       this._onKeyDownBound = null;
+    }
+    if (this._onKbRecActivateBound) {
+      window.removeEventListener('tmx:kb-rec-activate', this._onKbRecActivateBound);
+      this._onKbRecActivateBound = null;
     }
     this.renderer?.destroy();
     audioEngine.disposePool(this._id);
@@ -173,10 +182,12 @@ export class CompartmentPanel {
     });
     sb.appendChild(this._row(t('panel.scale'), 'panel.scale', rangeSelect));
 
-    // Key / Transpose select (-6..+6 semitones so 16/24/32-row grids cover all 12 keys cleanly)
+    // Key / Transpose select (full -12..+12 semitones to match TMX_v5 range)
     const keyLabels: Record<string, string> = {
+      '-12': 'C (-12)', '-11': 'C# (-11)', '-10': 'D (-10)', '-9': 'Eb (-9)', '-8': 'E (-8)', '-7': 'F (-7)',
+      '-6': 'F# (-6)', '-5': 'G (-5)', '-4': 'Ab (-4)', '-3': 'A (-3)', '-2': 'Bb (-2)', '-1': 'B (-1)',
       '0': 'C (0)', '1': 'C# (+1)', '2': 'D (+2)', '3': 'Eb (+3)', '4': 'E (+4)', '5': 'F (+5)',
-      '6': 'F# (+6)', '-5': 'G (-5)', '-4': 'Ab (-4)', '-3': 'A (-3)', '-2': 'Bb (-2)', '-1': 'B (-1)',
+      '6': 'F# (+6)', '7': 'G (+7)', '8': 'Ab (+8)', '9': 'A (+9)', '10': 'Bb (+10)', '11': 'B (+11)', '12': 'C (+12)',
     };
     const keySelect = this._select('transpose', keyLabels, String(cfg.transpose ?? 0), (v) => {
       appStore.updateConfig(id, { transpose: Number(v) });
@@ -278,22 +289,20 @@ export class CompartmentPanel {
     btnRow.append(clearBtn, dupBtn, deleteBtn, addBtn);
     sb.appendChild(btnRow);
 
-    // Quick-compose helpers: keyboard step input & 1-6-4-5 harmonic pad
+    // Quick-compose helpers: keyboard step input & 1-5-6-4 harmonic pad
     const composeRow = document.createElement('div');
     composeRow.className = 'comp-btn-row';
     const kbBtn = this._btn(t('panel.kbRec'), 'btn-ghost', () => {
-      this._kbRec = !this._kbRec;
-      kbBtn.classList.toggle('btn-accent-small', this._kbRec);
-      kbBtn.classList.toggle('btn-ghost', !this._kbRec);
-      kbBtn.textContent = this._kbRec ? t('panel.kbRecOn') : t('panel.kbRec');
-      this._ensureKeyboardListener();
+      this._setKbRec(!this._kbRec);
     });
     kbBtn.title = t('panel.kbRecHint');
+    this._kbBtn = kbBtn;
 
     const padBtn = this._btn(t('panel.autoPad'), 'btn-ghost', () => {
       this._fillHarmonicPad();
     });
     padBtn.title = t('panel.autoPadHint');
+    this._padBtn = padBtn;
     composeRow.append(kbBtn, padBtn);
     sb.appendChild(composeRow);
 
@@ -411,19 +420,53 @@ export class CompartmentPanel {
     if (octSelect && state) octSelect.value = String(state.config.octaveOffset ?? 0);
   }
 
+  private _setKbRec(active: boolean): void {
+    this._kbRec = active;
+    if (this._kbBtn) {
+      this._kbBtn.classList.toggle('btn-accent-small', active);
+      this._kbBtn.classList.toggle('btn-ghost', !active);
+      this._kbBtn.textContent = active ? t('panel.kbRecOn') : t('panel.kbRec');
+    }
+    const state = appStore.getState?.(this._id);
+    if (active) {
+      this._stepCursor = state ? this._stepCursor % Math.max(1, state.config.width) : 0;
+      this.renderer?.setRecColumn(this._stepCursor);
+      this._ensureKeyboardListener();
+      window.dispatchEvent(new CustomEvent('tmx:kb-rec-activate', { detail: { id: this._id } }));
+    } else {
+      this.renderer?.setRecColumn(null);
+    }
+  }
+
   private _ensureKeyboardListener(): void {
+    if (!this._onKbRecActivateBound) {
+      this._onKbRecActivateBound = (e: Event) => {
+        const otherId = (e as CustomEvent<{ id: string }>).detail?.id;
+        if (otherId && otherId !== this._id && this._kbRec) {
+          this._setKbRec(false);
+        }
+      };
+      window.addEventListener('tmx:kb-rec-activate', this._onKbRecActivateBound);
+    }
     if (this._onKeyDownBound) return;
     const KEY_TO_STEP = ['z', 'x', 'c', 'v', 'b', 'n', 'm', 'a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l'];
     this._onKeyDownBound = (e: KeyboardEvent) => {
       if (!this._kbRec || this._destroyed) return;
+      if (document.querySelector?.('dialog[open]')) return;
       const activeTag = (document.activeElement as HTMLElement | null)?.tagName;
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
       const state = appStore.getState(this._id);
       if (!state) return;
       const k = e.key.toLowerCase();
+      if (k === 'escape') {
+        e.preventDefault();
+        this._setKbRec(false);
+        return;
+      }
       if (k === ' ') {
         e.preventDefault();
         this._stepCursor = (this._stepCursor + 1) % state.config.width;
+        this.renderer?.setRecColumn(this._stepCursor);
         return;
       }
       if (k === 'backspace') {
@@ -432,6 +475,7 @@ export class CompartmentPanel {
         for (let r = 0; r < state.grid[this._stepCursor].length; r++) {
           if (state.grid[this._stepCursor][r]) appStore.setCell(this._id, this._stepCursor, r, false);
         }
+        this.renderer?.setRecColumn(this._stepCursor);
         return;
       }
       const idx = KEY_TO_STEP.indexOf(k);
@@ -449,6 +493,7 @@ export class CompartmentPanel {
         sharp,
       });
       this._stepCursor = (col + 1) % state.config.width;
+      this.renderer?.setRecColumn(this._stepCursor);
     };
     window.addEventListener('keydown', this._onKeyDownBound);
   }
@@ -463,25 +508,39 @@ export class CompartmentPanel {
       octaveOffset: state.config.octaveOffset,
       fullChromatic: state.config.fullChromatic,
     });
-    // I - V - vi - IV progression mapped cleanly onto available rows
-    const prog = [0, 7, 9, 5]; // semitone offsets above root
-    const rootMidi = scaleNotes.length > 0 ? (() => {
-      const m = scaleNotes[rows - 1].match(/^([A-G]#?)(-?\d+)$/);
-      const map: Record<string, number> = { C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11 };
-      return m ? (parseInt(m[2], 10) + 1) * 12 + (map[m[1]] ?? 0) : 60;
-    })() : 60;
+    const pcMap: Record<string, number> = { C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11 };
+    const parseMidi = (note: string): number => {
+      const m = note.match(/^([A-G]#?)(-?\d+)$/);
+      return m ? (parseInt(m[2], 10) + 1) * 12 + (pcMap[m[1]] ?? 0) : 60;
+    };
+    // I - V - vi - IV in diatonic/chromatic; I - V - vi - ii in pentatonic (avoids missing IV repeating I)
+    const prog = state.config.noteRange === 'pentatonic' ? [0, 7, 9, 2] : [0, 7, 9, 5];
+    const rootMidi = scaleNotes.length > 0 ? parseMidi(scaleNotes[rows - 1]) : 60;
     const barLen = Math.max(1, Math.floor(w / 4));
     for (let b = 0; b < 4; b++) {
       const col = b * barLen;
       if (col >= w) break;
       const targetPc = (rootMidi + prog[b]) % 12;
-      let chosenRow = rows - 1;
+      let chosenRow = -1;
       for (let r = rows - 1; r >= 0; r--) {
         const name = scaleNotes[r].replace(/-?\d+$/, '');
-        const map: Record<string, number> = { C: 0, 'C#': 1, D: 2, 'D#': 3, E: 4, F: 5, 'F#': 6, G: 7, 'G#': 8, A: 9, 'A#': 10, B: 11 };
-        if (map[name] === targetPc) {
+        if (pcMap[name] === targetPc) {
           chosenRow = r;
           break;
+        }
+      }
+      if (chosenRow === -1) {
+        // Fallback to nearest pitch class in bottom octave if exact degree is unavailable
+        let bestDist = Infinity;
+        chosenRow = rows - 1;
+        for (let r = rows - 1; r >= 0; r--) {
+          const name = scaleNotes[r].replace(/-?\d+$/, '');
+          const pc = pcMap[name] ?? 0;
+          const dist = Math.min((pc - targetPc + 12) % 12, (targetPc - pc + 12) % 12);
+          if (dist < bestDist) {
+            bestDist = dist;
+            chosenRow = r;
+          }
         }
       }
       appStore.setCell(this._id, col, chosenRow, true, false);
@@ -621,6 +680,17 @@ export class CompartmentPanel {
     if (deleteBtn) deleteBtn.textContent = t('panel.delete');
     const addBtn = this.el.querySelector('.comp-btn-row .btn-primary');
     if (addBtn) addBtn.textContent = t('panel.add');
+
+    if (this._kbBtn) {
+      this._kbBtn.textContent = this._kbRec ? t('panel.kbRecOn') : t('panel.kbRec');
+      this._kbBtn.title = t('panel.kbRecHint');
+    }
+    if (this._padBtn) {
+      this._padBtn.textContent = t('panel.autoPad');
+      this._padBtn.title = t('panel.autoPadHint');
+    }
+    const fullChromRow = this.sidebar?.querySelector<HTMLElement>('[data-full-chrom-row="1"]');
+    if (fullChromRow) fullChromRow.title = t('panel.fullChromaticHint');
 
     const statusEl = this.el.querySelector('.comp-status') as HTMLElement;
     if (statusEl && statusEl.textContent) {

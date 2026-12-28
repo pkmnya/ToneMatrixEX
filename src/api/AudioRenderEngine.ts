@@ -141,29 +141,28 @@ async function renderCompartmentAudio(comp: CompiledCompartment, renderSeconds: 
 
     const stepSeconds = 60 / (config.bpm * 4);
     for (let col = 0; col < config.width; col++) {
-      const hits = comp.customHits.get(col);
-      if (hits && hits.length > 0) {
-        const vel = 1 / hits.length;
-        for (const hit of hits) {
-          chain.synthNode.triggerAttackRelease(hit.freq, stepSeconds * hit.durationSteps, col * stepSeconds, vel);
-        }
-        continue;
-      }
+      const hits = comp.customHits.get(col) ?? [];
+      const coveredRows = hits.length > 0 ? new Set(hits.map(h => h.row)) : null;
       const frequencies: number[] = [];
       for (let row = 0; row < NOTE_RANGE_ROWS[config.noteRange]; row++) {
-        if (grid[col][row]) {
-          frequencies.push(
-            rowToFrequency(config.noteRange, row, {
-              transpose: config.transpose,
-              octaveOffset: config.octaveOffset,
-              fullChromatic: config.fullChromatic,
-              sharp: Boolean(sharps?.[col]?.[row]),
-            }),
-          );
-        }
+        if (!grid[col][row] || coveredRows?.has(row)) continue;
+        frequencies.push(
+          rowToFrequency(config.noteRange, row, {
+            transpose: config.transpose,
+            octaveOffset: config.octaveOffset,
+            fullChromatic: config.fullChromatic,
+            sharp: Boolean(sharps?.[col]?.[row]),
+          }),
+        );
+      }
+      const totalVoices = hits.length + frequencies.length;
+      if (totalVoices === 0) continue;
+      const vel = 1 / totalVoices;
+      for (const hit of hits) {
+        chain.synthNode.triggerAttackRelease(hit.freq, stepSeconds * hit.durationSteps, col * stepSeconds, vel);
       }
       if (frequencies.length) {
-        chain.synthNode.triggerAttackRelease(frequencies, stepSeconds, col * stepSeconds, 1 / frequencies.length);
+        chain.synthNode.triggerAttackRelease(frequencies, stepSeconds, col * stepSeconds, vel);
       }
     }
 

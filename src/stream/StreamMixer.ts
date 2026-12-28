@@ -43,10 +43,12 @@ interface ActiveVoice {
   ch: number;
   kind: 'osc' | 'noise' | 'piano' | 'musicbox';
   wave: 'sine' | 'sawtooth' | 'square' | 'triangle';
+  fx: FxType;
   noiseType: 'white' | 'pink' | 'brown';
   filterType: 'none' | 'lowpass' | 'bandpass' | 'highpass';
   phase: number;
   phase2: number;
+  lfoPhase: number;
   freqStart: number;
   freqEnd: number;
   cutStart: number;
@@ -57,10 +59,9 @@ interface ActiveVoice {
   releaseSamples: number;
   gain: number;
   sendDelay: number;
+  brownState: number;
   lpState: number;
   bpState: number;
-  hpPrev: number;
-  hpOut: number;
   pinkB0: number;
   pinkB1: number;
   pinkB2: number;
@@ -87,10 +88,12 @@ function makeVoice(): ActiveVoice {
     ch: 0,
     kind: 'osc',
     wave: 'sine',
+    fx: 'none',
     noiseType: 'white',
     filterType: 'none',
     phase: 0,
     phase2: 0,
+    lfoPhase: 0,
     freqStart: 440,
     freqEnd: 440,
     cutStart: 2000,
@@ -101,10 +104,9 @@ function makeVoice(): ActiveVoice {
     releaseSamples: 882,
     gain: 0.25,
     sendDelay: 0,
+    brownState: 0,
     lpState: 0,
     bpState: 0,
-    hpPrev: 0,
-    hpOut: 0,
     pinkB0: 0,
     pinkB1: 0,
     pinkB2: 0,
@@ -120,7 +122,8 @@ export class StreamMixer {
   readonly sampleRate: number;
   readonly maxVoices: number;
   private voices: ActiveVoice[];
-  private duckGain = new Float32Array(16).fill(1.0);
+  private duckTarget = new Float32Array(16).fill(1.0);
+  private duckCurrent = new Float32Array(16).fill(1.0);
   private duckHoldSamples = new Int32Array(16);
   private prng = 0x2468ace1;
   private ageCounter = 0;
@@ -134,11 +137,26 @@ export class StreamMixer {
 
   constructor(options?: { sampleRate?: number; maxVoices?: number }) {
     this.sampleRate = options?.sampleRate ?? DEFAULT_SAMPLE_RATE;
-    this.maxVoices = Math.max(8, Math.min(64, options?.maxVoices ?? 32));
+    this.maxVoices = Math.max(4, Math.min(128, options?.maxVoices ?? 32));
     this.voices = Array.from({ length: this.maxVoices }, makeVoice);
     const delaySamples = Math.max(1, Math.round(this.sampleRate * 0.22));
     this.delayBufL = new Float32Array(delaySamples);
     this.delayBufR = new Float32Array(delaySamples);
+  }
+
+  private resetState(): void {
+    for (let i = 0; i < this.voices.length; i++) this.voices[i].active = false;
+    this.duckTarget.fill(1.0);
+    this.duckCurrent.fill(1.0);
+    this.duckHoldSamples.fill(0);
+    this.delayBufL.fill(0);
+    this.delayBufR.fill(0);
+    this.delayIdx = 0;
+    this.prng = 0x2468ace1;
+    this.ageCounter = 0;
+    this.voicesPeakUsed = 0;
+    this.stolenVoices = 0;
+    this.decodedCommands = 0;
   }
 
   private nextWhite(): number {
@@ -190,10 +208,12 @@ export class StreamMixer {
     v.ch = ch;
     v.kind = patch.wave === 'piano' ? 'piano' : patch.wave === 'musicbox' ? 'musicbox' : patch.wave === 'noise' ? 'noise' : 'osc';
     v.wave = patch.wave === 'sawtooth' || patch.wave === 'square' || patch.wave === 'triangle' ? patch.wave : 'sine';
+    v.fx = patch.fx;
     v.noiseType = 'white';
-    v.filterType = patch.fx === 'drop' ? 'lowpass' : 'none';
+    v.filterType = patch.fx === 'drop' || patch.fx === 'phaser' ? 'lowpass' : 'none';
     v.phase = 0;
     v.phase2 = 0;
+    v.lfoPhase = 0;
     v.freqStart = freq;
     v.freqEnd = freq;
     v.cutStart = 2800;
@@ -204,10 +224,9 @@ export class StreamMixer {
     v.releaseSamples = releaseSamples;
     v.gain = Math.max(0, Math.min(1.5, patch.volume)) * vel * trackGain * 0.28;
     v.sendDelay = patch.fx === 'pingpong' || patch.fx === 'sustain' || patch.fx === 'chorus' ? 0.28 : 0.04;
+    v.brownState = 0;
     v.lpState = 0;
     v.bpState = 0;
-    v.hpPrev = 0;
-    v.hpOut = 0;
     v.age = ++this.ageCounter;
   }
 
@@ -227,17 +246,22 @@ export class StreamMixer {
     v.ch = ch;
     v.kind = 'osc';
     v.wave = wave;
+    v.fx = patch.fx;
     v.filterType = 'none';
     v.phase = 0;
     v.phase2 = 0;
+    v.lfoPhase = 0;
     v.freqStart = Math.max(20, startHz);
     v.freqEnd = Math.max(20, endHz);
     v.elapsed = 0;
     v.totalSamples = Math.max(64, durSamples + releaseSamples);
     v.attackSamples = Math.max(12, Math.round(0.003 * this.sampleRate));
     v.releaseSamples = releaseSamples;
-    v.gain = Math.max(0.02, patch.volume) * vel * trackGain * 0.32;
+    v.gain = Math.max(0, Math.min(1.5, patch.volume)) * vel * trackGain * 0.32;
     v.sendDelay = patch.fx === 'pingpong' ? 0.25 : 0.02;
+    v.brownState = 0;
+    v.lpState = 0;
+    v.bpState = 0;
     v.age = ++this.ageCounter;
   }
 
@@ -257,6 +281,7 @@ export class StreamMixer {
     v.active = true;
     v.ch = ch;
     v.kind = 'noise';
+    v.fx = patch.fx;
     v.noiseType = noiseType;
     v.filterType = filterType;
     v.cutStart = Math.max(60, startCutHz);
@@ -265,12 +290,11 @@ export class StreamMixer {
     v.totalSamples = Math.max(64, durSamples + releaseSamples);
     v.attackSamples = Math.max(8, Math.round(0.002 * this.sampleRate));
     v.releaseSamples = releaseSamples;
-    v.gain = Math.max(0.02, patch.volume) * vel * trackGain * 0.32;
+    v.gain = Math.max(0, Math.min(1.5, patch.volume)) * vel * trackGain * 0.32;
     v.sendDelay = 0.05;
+    v.brownState = 0;
     v.lpState = 0;
     v.bpState = 0;
-    v.hpPrev = 0;
-    v.hpOut = 0;
     v.pinkB0 = 0;
     v.pinkB1 = 0;
     v.pinkB2 = 0;
@@ -283,6 +307,7 @@ export class StreamMixer {
     options?: { durationSeconds?: number; normalize?: boolean },
   ): { left: Float32Array; right: Float32Array; stats: StreamRenderStats } {
     if (!tracks.length) throw new Error('At least one stream track is required');
+    this.resetState();
 
     const runners: TrackRunner[] = tracks.map((t) => {
       const reader = new TmxStreamReader(t.bytes);
@@ -320,6 +345,8 @@ export class StreamMixer {
     const right = new Float32Array(totalSamples);
 
     const delayLen = this.delayBufL.length;
+    const duckAttackAlpha = 1 - Math.exp(-1 / Math.max(1, 0.004 * this.sampleRate));
+    const duckReleaseAlpha = 1 - Math.exp(-1 / Math.max(1, 0.018 * this.sampleRate));
 
     for (let s = 0; s < totalSamples; s++) {
       // 1. Advance sequential stream cursors (only triggers when waitSamples == 0)
@@ -375,7 +402,7 @@ export class StreamMixer {
             const holdS = Math.round(cmd.holdTicks * r.samplesPerTick);
             for (let c = 0; c < 16; c++) {
               if ((cmd.chMask >>> c) & 1) {
-                this.duckGain[c] = cmd.gainScale;
+                this.duckTarget[c] = cmd.gainScale;
                 this.duckHoldSamples[c] = Math.max(this.duckHoldSamples[c], holdS);
               }
             }
@@ -383,11 +410,18 @@ export class StreamMixer {
         }
       }
 
-      // Update channel ducking timers
+      // Update channel ducking timers with click-free exponential slewing
       for (let c = 0; c < 16; c++) {
         if (this.duckHoldSamples[c] > 0) {
           this.duckHoldSamples[c]--;
-          if (this.duckHoldSamples[c] === 0) this.duckGain[c] = 1.0;
+          if (this.duckHoldSamples[c] === 0) this.duckTarget[c] = 1.0;
+        }
+        const target = this.duckTarget[c];
+        const cur = this.duckCurrent[c];
+        if (cur !== target) {
+          const coeff = target < cur ? duckAttackAlpha : duckReleaseAlpha;
+          const next = cur + (target - cur) * coeff;
+          this.duckCurrent[c] = Math.abs(target - next) < 1e-4 ? target : next;
         }
       }
 
@@ -418,8 +452,8 @@ export class StreamMixer {
         if (v.kind === 'noise') {
           let n = this.nextWhite();
           if (v.noiseType === 'brown') {
-            v.lpState = (v.lpState + 0.04 * n) / 1.04;
-            n = Math.max(-1, Math.min(1, v.lpState * 3.5));
+            v.brownState = (v.brownState + 0.04 * n) / 1.04;
+            n = Math.max(-1, Math.min(1, v.brownState * 3.5));
           } else if (v.noiseType === 'pink') {
             v.pinkB0 = 0.997 * v.pinkB0 + n * 0.029;
             v.pinkB1 = 0.985 * v.pinkB1 + n * 0.032;
@@ -446,24 +480,43 @@ export class StreamMixer {
           const step = freq / this.sampleRate;
           v.phase = (v.phase + step) % 1;
           const p = v.phase;
-          if (v.kind === 'piano') {
-            const decay = Math.exp(-progress * 3.4);
-            sample = (Math.sin(2 * Math.PI * p) * 0.7 + Math.sin(4 * Math.PI * p) * 0.22 + Math.sin(6 * Math.PI * p) * 0.08) * decay;
-          } else if (v.kind === 'musicbox') {
-            const decay = Math.exp(-progress * 4.5);
-            sample = (Math.sin(2 * Math.PI * p) * 0.75 + Math.sin(6 * Math.PI * p) * 0.25) * decay;
-          } else if (v.wave === 'square') {
-            sample = p < 0.5 ? 0.68 : -0.68;
-          } else if (v.wave === 'sawtooth') {
-            sample = 2 * p - 1;
-          } else if (v.wave === 'triangle') {
-            sample = 1 - 4 * Math.abs(Math.round(p - 0.25) - (p - 0.25));
-          } else {
-            sample = Math.sin(2 * Math.PI * p);
+          const synthOsc = (ph: number): number => {
+            if (v.kind === 'piano') {
+              const decay = Math.exp(-progress * 3.4);
+              return (Math.sin(2 * Math.PI * ph) * 0.7 + Math.sin(4 * Math.PI * ph) * 0.22 + Math.sin(6 * Math.PI * ph) * 0.08) * decay;
+            }
+            if (v.kind === 'musicbox') {
+              const decay = Math.exp(-progress * 4.5);
+              return (Math.sin(2 * Math.PI * ph) * 0.75 + Math.sin(6 * Math.PI * ph) * 0.25) * decay;
+            }
+            if (v.wave === 'square') return ph < 0.5 ? 0.68 : -0.68;
+            if (v.wave === 'sawtooth') return 2 * ph - 1;
+            if (v.wave === 'triangle') return 1 - 4 * Math.abs(Math.round(ph - 0.25) - (ph - 0.25));
+            return Math.sin(2 * Math.PI * ph);
+          };
+
+          sample = synthOsc(p);
+          if (v.fx === 'chorus') {
+            v.phase2 = (v.phase2 + step * 1.0045) % 1;
+            sample = sample * 0.62 + synthOsc(v.phase2) * 0.38;
+          } else if (v.fx === 'tremolo') {
+            v.lfoPhase = (v.lfoPhase + 6.5 / this.sampleRate) % 1;
+            sample *= 0.68 + 0.32 * Math.sin(2 * Math.PI * v.lfoPhase);
+          } else if (v.fx === 'phaser') {
+            v.lfoPhase = (v.lfoPhase + 1.8 / this.sampleRate) % 1;
+            const cut = 900 + 700 * Math.sin(2 * Math.PI * v.lfoPhase);
+            const alpha = Math.max(0.02, Math.min(0.85, (2 * Math.PI * cut) / (2 * Math.PI * cut + this.sampleRate)));
+            v.lpState += alpha * (sample - v.lpState);
+            sample = sample * 0.6 + (sample - v.lpState) * 0.4;
+          } else if (v.filterType === 'lowpass') {
+            const cut = v.cutStart + (v.cutEnd - v.cutStart) * progress;
+            const alpha = Math.max(0.01, Math.min(0.92, (2 * Math.PI * cut) / (2 * Math.PI * cut + this.sampleRate)));
+            v.lpState += alpha * (sample - v.lpState);
+            sample = v.lpState;
           }
         }
 
-        const out = sample * env * v.gain * this.duckGain[v.ch];
+        const out = sample * env * v.gain * this.duckCurrent[v.ch];
         // Slight stereo spread by channel index
         const pan = ((v.ch % 5) - 2) * 0.14;
         mixL += out * (1 - Math.max(0, pan));

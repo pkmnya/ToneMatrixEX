@@ -34,6 +34,8 @@ export interface ApiCompartmentInput {
   startSeconds?: number;
   notes?: NoteEventInput[];
   grid?: boolean[][];
+  /** Optional per-cell +1 semitone sharp mask matching grid[col][row]. */
+  sharps?: boolean[][];
   /** Allow exact note pitches outside fixed ScaleBuilder rows (e.g. F#5). */
   freePitch?: boolean;
 }

@@ -14,7 +14,7 @@ Usage:
 Options:
   -i, --input <file>    Path to render request JSON file
   -j, --json <string>   Inline render request JSON
-  -p, --preset <name>   Quick SFX preset (fc_shoot, fc_explosion, fc_jump, fc_coin, fc_hit, fc_powerup, sword_slash, ui_confirm)
+  -p, --preset <name>   Quick SFX preset (fc_shoot, fc_laser, fc_explosion, fc_jump, fc_coin, fc_hit, fc_powerup, sword_slash, ui_confirm)
   -o, --out <file>      Output .wav or .mp3 path
       --api <url>       Existing API server URL (default: http://127.0.0.1:18790; falls back to ephemeral local render if unreachable)
       --help            Show this help`);
@@ -99,6 +99,8 @@ try {
         sampleRate: rendered.sampleRate,
         channels: rendered.channels,
         byteLength: rendered.byteLength,
+        peakDbfs: rendered.peakDbfs,
+        rmsDbfs: rendered.rmsDbfs,
         tmxCode: rendered.tmxCode,
         warnings: rendered.warnings,
       };

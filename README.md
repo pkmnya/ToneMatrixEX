@@ -29,10 +29,11 @@ ToneMatrixEX 最初只是想复刻 ToneMatrix 那种「点几下就能听到旋�
 
 ## 功能
 
-* 🎵 基于 **Tone.js** 的多区块网格步进器，支持 `pentatonic` / `diatonic` / `chromatic` 三种音域、8 种音色（`sine` / `sawtooth` / `square` / `triangle` / `piano` / `musicbox` / `noise` / `drum`）与多种效果器（`sustain` / `pingpong` / `chorus` / `phaser` / `tremolo` / `punch` / `drop` / `rise`）
-* 🔀 **`TMX_v4` 多轨并行编排（`isParallel`）**：支持每个区块独立 BPM 与时值宽度；在 Relay（接力）模式下可让多个区块作为并行声部同步齐奏，待组内全部完成后切换至下一段落
-* 🤖 **AI Agent 本地音频接口（MCP / CLI / HTTP）**：内置 stdio MCP Server（`npm run mcp`）、CLI 渲染器（`npm run render`）与本地 HTTP API（`npm run api`），提供 `list_audio_capabilities`、`encode_tmx`、`decode_tmx`、`render_sfx`、`render_bgm` 等能力，可直接输出本地 `.wav` / `.mp3`
-* 💾 内置 **MP3 导出**（lamejs）并自动在 ID3 标签中写入 `TMX_v3` / `TMX_v4` 工程字符串，方便分享、复现与二次编辑
+* 🎵 基于 **Tone.js** 的多区块网格步进器，支持 `pentatonic` / `diatonic` / `chromatic`（含 32 行连续全半音 `fullChromatic` 窗口）、`-12..+12` 调号移调、`-2..+2` 八度窗口、单格 `#` 升半音（Shift+点击）、键盘步进录入（Z-M/A-L + 琥珀色录入游标）与一键铺底音、8 种音色与 9 种效果器
+* 🔀 **`TMX_v5` 多轨并行编排（兼容 `TMX_v3` / `TMX_v4`）**：支持每个区块独立 BPM、调号、八度与单格升号；在 Relay（接力）模式下可让多个区块作为并行声部同步齐奏，待组内全部完成后切换至下一段落
+* ⚡ **`TMX_s1|` 顺序流式协议 + `StreamMixer` + 动森风伪语音（Animalese）+ Suno AI 参考工作室**：零浏览器、固定声部池多轨混音（BGM + SFX + 语音自动 ducking），并支持一键生成钢琴柔化的 Suno 旋律参考 `.wav` 与结构化 Prompt
+* 🤖 **AI Agent 本地音频接口（MCP / CLI / HTTP）**：内置 stdio MCP Server（`npm run mcp`）、CLI 渲染器（`npm run render`）与本地 HTTP API（`npm run api`），提供 `list_audio_capabilities`、`encode_tmx`、`decode_tmx`、`compile_tmx_stream`、`compile_animalese`、`render_stream_mix`、`export_suno_reference`、`render_sfx`、`render_bgm` 等能力，可直接输出本地 `.wav` / `.mp3`
+* 💾 内置 **MP3 导出**（lamejs）并自动在 ID3 标签中写入 `TMX_v5`（兼容 `v3`/`v4`）工程字符串，方便分享、复现与二次编辑
 * 💬 集成 **Waline 评论系统**，方便交流和分享作品
 * ⚡ 使用 **Vite + TypeScript** 构建（亦提供 `build:desktop` 离线桌面构建流程）
 
@@ -176,10 +177,11 @@ It is not a DAW or professional arrangement suite—it is a fast playground for 
 
 ## Features
 
-* 🎵 Multi-compartment **Tone.js** grid sequencer with independent BPM per block, `pentatonic` / `diatonic` / `chromatic` note ranges, 8 timbres (`sine` / `sawtooth` / `square` / `triangle` / `piano` / `musicbox` / `noise` / `drum`), and post-FX (`sustain` / `pingpong` / `chorus` / `phaser` / `tremolo` / `punch` / `drop` / `rise`).
-* 🔀 **`TMX_v4` Parallel Grouping (`isParallel`)**: Run multiple compartments simultaneously in Relay mode at their own BPMs and widths until all members of the parallel group finish, or export all tracks layered together.
-* 🤖 **Local AI Audio Backend (MCP / CLI / HTTP)**: Includes a stdio MCP server (`npm run mcp`), CLI renderer (`npm run render`), and local HTTP API (`npm run api`) exposing `list_audio_capabilities`, `encode_tmx`, `decode_tmx`, `render_sfx`, and `render_bgm` to render local `.wav` and `.mp3` files.
-* 💾 Built-in **MP3 Export** (lamejs) embedding `TMX_v3` / `TMX_v4` project codes inside ID3 tags for effortless sharing and re-importing.
+* 🎵 Multi-compartment **Tone.js** grid sequencer with independent BPM per block, `pentatonic` / `diatonic` / `chromatic` (plus 32-semitone `fullChromatic` window), `-12..+12` key transpose, `-2..+2` octave window, per-cell `#` sharps (Shift+click), keyboard step-recording, root pad helper, 8 timbres, and 9 post-FX.
+* 🔀 **`TMX_v5` Parallel Grouping & Scale Extensions (v3/v4 compatible)**: Run multiple compartments simultaneously in Relay mode at their own BPMs, keys, octaves, and widths until all members of the parallel group finish.
+* ⚡ **`TMX_s1|` Zero-Lookahead Stream + `StreamMixer` + Animalese + Suno AI Reference Studio**: Fixed-voice-pool multi-track mixing (BGM + SFX + ducked Animalese pseudo-speech) and one-click piano-neutralized Suno reference `.wav` + prompt export with zero browser dependency.
+* 🤖 **Local AI Audio Backend (MCP / CLI / HTTP)**: Includes a stdio MCP server (`npm run mcp`), CLI renderer (`npm run render`), and local HTTP API (`npm run api`) exposing `list_audio_capabilities`, `encode_tmx`, `decode_tmx`, `compile_tmx_stream`, `compile_animalese`, `render_stream_mix`, `export_suno_reference`, `render_sfx`, and `render_bgm` to render local `.wav` and `.mp3` files.
+* 💾 Built-in **MP3 Export** (lamejs) embedding `TMX_v5` (v3/v4 compatible) project codes inside ID3 tags for effortless sharing and re-importing.
 * 💬 Integrated **Waline** commenting system for sharing and discussing creations.
 * ⚡ Built with **Vite + TypeScript** (plus `build:desktop` offline bundle support).
 

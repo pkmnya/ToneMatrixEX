@@ -38,7 +38,7 @@ export const MCP_TOOLS = [
           type: 'array',
           minItems: 1,
           items: { type: 'object' },
-          description: 'Array of compartment specs: { label?, bpm?, noteRange?, width?, waveType?, fxType?, volume?, isActive?, isParallel?, freePitch?, notes?: [{ step, note, row?, durationSteps? }] }',
+          description: 'Array of compartment specs: { label?, bpm?, noteRange?, width?, waveType?, fxType?, volume?, isActive?, isParallel?, transpose?, octaveOffset?, fullChromatic?, freePitch?, grid?, sharps?, notes?: [{ step, note, row?, durationSteps? }] }',
         },
       },
     },
@@ -120,6 +120,25 @@ export const MCP_TOOLS = [
     },
   },
   {
+    name: 'export_suno_reference',
+    description:
+      'Build a Suno-ready style prompt, structure tag, BPM/Key analysis, and TMX_s1| stream from tmxCode or compartments[], and optionally render a loop-extended reference .wav with piano timbre neutralization (zero browser required).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tmxCode: { type: 'string' },
+        compartments: { type: 'array', items: { type: 'object' } },
+        neutralPiano: { type: 'boolean', description: 'Neutralize harsh chiptune waves (square/sawtooth -> piano, drop/rise/punch -> sustain on melodic tracks). Default true.' },
+        targetMinSeconds: { type: 'number', minimum: 8, maximum: 45 },
+        maxSeconds: { type: 'number', minimum: 8, maximum: 60 },
+        moodHint: { type: 'string' },
+        genreHint: { type: 'string' },
+        sampleRate: { type: 'integer', minimum: 8000, maximum: 96000 },
+        outputPath: { type: 'string', description: 'Optional .wav destination path to synthesize and save the Suno reference audio' },
+      },
+    },
+  },
+  {
     name: 'render_sfx',
     description:
       'Render a retro/FC/modern game sound effect to a local .wav or .mp3 file using either a built-in preset (fc_shoot, fc_laser, fc_explosion, fc_jump, fc_coin, fc_hit, fc_powerup, sword_slash, ui_confirm) or layered custom synthesis (osc/noise/membrane + filter/envelope), and return duration and dBFS volume metrics.',
@@ -191,9 +210,14 @@ export const MCP_TOOLS = [
               volume: { type: 'number', minimum: 0, maximum: 1.5 },
               isActive: { type: 'boolean' },
               isParallel: { type: 'boolean' },
+              transpose: { type: 'integer', minimum: -12, maximum: 12 },
+              octaveOffset: { type: 'integer', minimum: -2, maximum: 2 },
+              fullChromatic: { type: 'boolean' },
               loop: { type: 'integer', minimum: 1, maximum: 64 },
               startSeconds: { type: 'number', minimum: 0 },
               freePitch: { type: 'boolean' },
+              grid: { type: 'array' },
+              sharps: { type: 'array' },
               notes: {
                 type: 'array',
                 items: {
@@ -244,7 +268,7 @@ export function createMcpHandler({ callTool, serverInfo }) {
             capabilities: { tools: { listChanged: false } },
             serverInfo: info,
             instructions:
-              'ToneMatrixEX local audio synthesizer MCP. Supports list_audio_capabilities, encode_tmx/decode_tmx (TMX_v3/v4/v5), render_sfx/render_bgm, plus zero-browser compile_tmx_stream, compile_animalese, and multi-track render_stream_mix (TMX_s1|).',
+              'ToneMatrixEX local audio synthesizer MCP. Supports list_audio_capabilities, encode_tmx/decode_tmx (TMX_v3/v4/v5), render_sfx/render_bgm, plus zero-browser compile_tmx_stream, compile_animalese, render_stream_mix (TMX_s1|), and export_suno_reference.',
           },
         };
       }
@@ -327,12 +351,14 @@ function createRuntimeBackend() {
         instance.vite.ssrLoadModule('/src/stream/Animalese.ts'),
         instance.vite.ssrLoadModule('/src/codec/ProjectSerializer.ts'),
         instance.vite.ssrLoadModule('/src/export/WavEncoder.ts'),
-      ]).then(([tmxStream, streamMixer, animalese, serializer, wavEncoder]) => ({
+        instance.vite.ssrLoadModule('/src/export/SunoExporter.ts'),
+      ]).then(([tmxStream, streamMixer, animalese, serializer, wavEncoder, sunoExporter]) => ({
         tmxStream,
         streamMixer,
         animalese,
         serializer,
         wavEncoder,
+        sunoExporter,
       }));
     }
     return streamModulesPromise;
@@ -451,13 +477,54 @@ function createRuntimeBackend() {
       });
       const wavBytes = mods.wavEncoder.encodeWav(rendered.left, rendered.right, sampleRate);
       writeAudioAtomically(resolved.outputPath, Buffer.from(wavBytes));
+      const { byteLength: pcmByteLength, ...restStats } = rendered.stats;
       return {
         ok: true,
         outputPath: resolved.outputPath,
         format: 'wav',
+        ...restStats,
+        pcmByteLength,
         byteLength: wavBytes.byteLength,
-        ...rendered.stats,
       };
+    }
+    if (name === 'export_suno_reference') {
+      const mods = await getStreamModules();
+      let states;
+      if (typeof args?.tmxCode === 'string' && args.tmxCode.trim()) {
+        states = mods.serializer.ProjectSerializer.deserialize(args.tmxCode.trim());
+        if (!states) throw new Error('Invalid tmxCode format');
+      } else if (Array.isArray(args?.compartments) && args.compartments.length > 0) {
+        const helper = await getCodecHelper();
+        const encoded = helper.encodeBgmToTmx({ compartments: args.compartments });
+        states = mods.serializer.ProjectSerializer.deserialize(encoded.tmxCode);
+        if (!states) throw new Error('Failed to deserialize compiled compartments');
+      } else {
+        throw new Error('Either tmxCode or compartments[] is required');
+      }
+      const sunoOpts = {
+        neutralPiano: args?.neutralPiano ?? true,
+        targetMinSeconds: args?.targetMinSeconds,
+        maxSeconds: args?.maxSeconds,
+        moodHint: args?.moodHint,
+        genreHint: args?.genreHint,
+        sampleRate: args?.sampleRate,
+      };
+      if (typeof args?.outputPath === 'string' && args.outputPath.trim()) {
+        const resolved = validateAndResolveOutputPath(args.outputPath, 'wav');
+        const { wavBytes, spec, stats } = mods.sunoExporter.exportSunoReferenceWav(states, sunoOpts);
+        writeAudioAtomically(resolved.outputPath, Buffer.from(wavBytes));
+        return {
+          ok: true,
+          outputPath: resolved.outputPath,
+          format: 'wav',
+          byteLength: wavBytes.byteLength,
+          peakDbfs: stats.peakDbfs,
+          rmsDbfs: stats.rmsDbfs,
+          spec,
+        };
+      }
+      const spec = mods.sunoExporter.buildSunoReferenceSpec(states, sunoOpts);
+      return { ok: true, spec };
     }
     if (name === 'render_sfx' || name === 'render_bgm') {
       const { outputPath: rawOutputPath, format: reqFormat, ...rest } = args ?? {};

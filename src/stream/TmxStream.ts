@@ -159,8 +159,10 @@ export class TmxStreamWriter {
     const sorted = [...new Set(midis.map((m) => Math.max(0, Math.min(127, Math.round(m)))))].sort((a, b) => a - b);
     const base = sorted[0];
     const maxOffset = sorted[sorted.length - 1] - base;
-    if (sorted.length < 3 || maxOffset >= 64) {
-      for (const m of sorted) this.note(ch, m, durTicks, velFloat);
+    const d = Math.max(1, Math.round(durTicks));
+    if (sorted.length < 3 || maxOffset >= 64 || d > 255) {
+      const scaledVel = velFloat / Math.max(1, Math.sqrt(sorted.length));
+      for (const m of sorted) this.note(ch, m, d, scaledVel);
       return this;
     }
     let maskLo = 0;
@@ -170,7 +172,6 @@ export class TmxStreamWriter {
       if (bit < 32) maskLo |= 1 << bit;
       else maskHi |= 1 << (bit - 32);
     }
-    const d = Math.max(1, Math.min(255, Math.round(durTicks)));
     const v = Math.max(1, Math.min(255, Math.round(velFloat * 255)));
     this.buf.push(0xa0 | (ch & 0x0f), base, d, v);
     this.pushU32(maskLo);
@@ -423,7 +424,8 @@ export function compileProjectToTmxStream(
       const comp = block.items[mIdx];
       const ch = mIdx % 16;
       const { config, grid, sharps } = comp;
-      const stepSec = 60 / (config.bpm * 4);
+      const safeBpm = Math.max(30, Math.min(400, config.bpm || 120));
+      const stepSec = 60 / (safeBpm * 4);
       const stepTicks = Math.max(1, Math.round(stepSec * ticksPerSec));
       const durTicks = config.fxType === 'punch' ? Math.max(1, Math.round(stepTicks * 0.45)) : stepTicks;
 
@@ -459,11 +461,13 @@ export function compileProjectToTmxStream(
         const polyVel = Math.max(0.25, Math.min(1.0, 1 / Math.sqrt(midis.length)));
 
         if (config.waveType === 'noise') {
-          events.push({
-            tick,
-            order: seq++,
-            emit: (w) => w.noise(ch, 'white', 'bandpass', Math.min(7500, freqs[0] * 1.4), Math.max(200, freqs[0] * 0.6), durTicks, polyVel),
-          });
+          for (const f of freqs) {
+            events.push({
+              tick,
+              order: seq++,
+              emit: (w) => w.noise(ch, 'white', 'bandpass', Math.min(7500, f * 1.4), Math.max(200, f * 0.6), durTicks, polyVel),
+            });
+          }
         } else if (config.waveType === 'drum') {
           for (const f of freqs) {
             events.push({
@@ -475,12 +479,13 @@ export function compileProjectToTmxStream(
         } else if (config.fxType === 'drop' || config.fxType === 'rise') {
           const wave = config.waveType === 'square' || config.waveType === 'sawtooth' || config.waveType === 'triangle' ? config.waveType : 'sine';
           for (const f of freqs) {
-            const sHz = config.fxType === 'drop' ? f * 1.25 : f * 0.55;
-            const eHz = config.fxType === 'drop' ? f * 0.45 : f * 1.5;
+            const sHz = Math.max(20, Math.min(20000, config.fxType === 'drop' ? f * 1.25 : f * 0.55));
+            const eHz = Math.max(20, Math.min(20000, config.fxType === 'drop' ? f * 0.45 : f * 1.5));
             events.push({ tick, order: seq++, emit: (w) => w.sweep(ch, wave, sHz, eHz, durTicks, polyVel) });
           }
         } else {
-          events.push({ tick, order: seq++, emit: (w) => w.chordU64(ch, midis, durTicks, polyVel) });
+          // Pass base velocity 1.0: chordU64 / StreamMixer apply 1/sqrt(N) normalization once consistently
+          events.push({ tick, order: seq++, emit: (w) => w.chordU64(ch, midis, durTicks, 1.0) });
         }
       }
 

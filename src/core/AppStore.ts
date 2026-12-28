@@ -124,7 +124,16 @@ export class AppStore {
     if (this._compartments.length <= 1) return;
     this._compartments = this._compartments.filter(c => c.config.id !== id);
     this._activeCompartmentIds = this._activeCompartmentIds.filter(activeId => activeId !== id);
+    const first = this._compartments[0];
+    let firstParallelReset = false;
+    if (first?.config.isParallel) {
+      first.config.isParallel = false;
+      firstParallelReset = true;
+    }
     this.emit({ type: 'COMPARTMENT_REMOVED', compartmentId: id });
+    if (firstParallelReset && first) {
+      this.emit({ type: 'COMPARTMENT_CONFIG_CHANGED', compartmentId: first.config.id, changes: { isParallel: false } });
+    }
   }
 
   duplicateCompartment(id: string): string {

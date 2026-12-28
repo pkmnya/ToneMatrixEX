@@ -49,6 +49,9 @@ export class App {
   private _importingFile = false;
   private _syncedCodec = '';
   private _codecRaf: number | null = null;
+  private _toastRegion: HTMLElement | null = null;
+  private _toastLive: HTMLElement | null = null;
+  private _toastSeq = 0;
   onProjectCommitted: (() => void) | null = null;
 
   constructor(private root: HTMLElement) {
@@ -203,7 +206,8 @@ export class App {
     // Pin Button
     const pinBtn = document.createElement('button');
     pinBtn.className = 'btn-pin active';
-    pinBtn.title = '锁定横向滚轮 (Lock Horizontal Scroll)';
+    pinBtn.id = 'btn-pin-scroll';
+    pinBtn.title = t('app.pinScrollTitle');
     pinBtn.textContent = '📌';
     let isPinned = true;
     pinBtn.addEventListener('click', () => {
@@ -465,7 +469,6 @@ export class App {
             <span class="status-dot"></span>
             <span class="waline-title">${t('app.walineTitle')}</span>
           </div>
-          </div>
         </div>
         <div class="waline-body">
           <div id="waline" style="padding: 16px; background: var(--bg-base); min-height: 200px;"></div>
@@ -516,6 +519,20 @@ export class App {
         this._cleanups.push(() => observer.disconnect());
       }
     }
+
+    // Persistent accessible notification region + ARIA live fallback
+    const toastRegion = document.createElement('div');
+    toastRegion.className = 'toast-region';
+    toastRegion.setAttribute('role', 'region');
+    toastRegion.setAttribute('aria-label', t('app.notificationsLabel'));
+    const liveEl = document.createElement('div');
+    liveEl.className = 'sr-only';
+    liveEl.setAttribute('aria-live', 'polite');
+    liveEl.setAttribute('aria-atomic', 'true');
+    toastRegion.appendChild(liveEl);
+    this.root.appendChild(toastRegion);
+    this._toastRegion = toastRegion;
+    this._toastLive = liveEl;
 
     // Show global mobile pull-up hint
     if (window.innerWidth <= 640) {
@@ -583,119 +600,171 @@ export class App {
     });
   }
 
+  private _attachLightDismissFallback(dialog: HTMLDialogElement): void {
+    if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype) return;
+    const outside = (e: PointerEvent) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e); });
+    dialog.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e)) dialog.close(); });
+  }
+
+  private _openModalDialog(dialog: HTMLDialogElement): void {
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+  }
+
   private _showConfirmModal(code: string, onConfirm: () => void) {
-    const overlay = document.createElement('div');
-    const close = this._ownTransient(overlay);
-    overlay.className = 'tmx-modal-overlay';
-    overlay.innerHTML = `
+    const dialog = document.createElement('dialog');
+    const remove = this._ownTransient(dialog);
+    dialog.className = 'tmx-dialog';
+    dialog.setAttribute('closedby', 'any');
+    dialog.setAttribute('aria-labelledby', 'tmx-confirm-title');
+    dialog.innerHTML = `
       <div class="tmx-modal">
-        <h3 style="margin-bottom: 12px; color: var(--text-primary); font-size: 16px;">⚠️ 确认加载代码</h3>
-        <p style="color: var(--text-secondary); margin-bottom: 12px; font-size: 13px;">即将加载以下项目数据，当前内容会被覆盖。确定加载吗？</p>
-        <textarea readonly class="codec-textarea" style="height: 120px; margin-bottom: 16px; font-size: 11px; width: 100%; border-color: var(--border); background: rgba(0,0,0,0.2); color: var(--text-muted); border-radius: 4px; padding: 8px;"></textarea>
-        <div style="display: flex; gap: 12px; justify-content: flex-end;">
-          <button class="btn-ghost" id="btn-cancel" style="padding: 6px 16px; border-radius: 6px; cursor:pointer; color: var(--text-secondary);">取消</button>
-          <button class="btn-accent-small" id="btn-confirm" style="padding: 6px 16px; font-size:13px;">确定加载</button>
-        </div>
+        <h1 id="tmx-confirm-title" class="dialog-title">${t('app.confirmLoadTitle')}</h1>
+        <p class="dialog-desc">${t('app.confirmLoadMessage')}</p>
+        <textarea readonly class="codec-textarea dialog-code-preview"></textarea>
+        <form method="dialog" class="dialog-actions">
+          <button type="submit" value="cancel" class="btn-ghost dialog-btn-cancel" id="btn-cancel" autofocus>${t('app.cancel')}</button>
+          <button type="submit" value="confirm" class="btn-accent-small dialog-btn-confirm" id="btn-confirm">${t('app.confirmLoadBtn')}</button>
+        </form>
       </div>
     `;
-    overlay.querySelector('textarea')!.value = code;
-    document.body.appendChild(overlay);
+    dialog.querySelector('textarea')!.value = code;
+    document.body.appendChild(dialog);
+    this._attachLightDismissFallback(dialog);
 
-    overlay.querySelector('#btn-cancel')!.addEventListener('click', close);
-    overlay.querySelector('#btn-confirm')!.addEventListener('click', () => {
-      onConfirm();
-      close();
-    });
+    dialog.addEventListener('close', () => {
+      const choice = dialog.returnValue;
+      dialog.returnValue = '';
+      remove();
+      if (choice === 'confirm') onConfirm();
+    }, { once: true });
+
+    this._openModalDialog(dialog);
   }
 
   private _showSunoAndStreamModal(): void {
-    const overlay = document.createElement('div');
-    const close = this._ownTransient(overlay);
-    overlay.className = 'tmx-modal-overlay';
+    const dialog = document.createElement('dialog');
+    const remove = this._ownTransient(dialog);
+    dialog.className = 'tmx-dialog tmx-studio-dialog';
+    dialog.setAttribute('closedby', 'any');
+    dialog.setAttribute('aria-labelledby', 'tmx-studio-title');
 
     const states = appStore.getAll();
     const hexLen = ProjectSerializer.serialize(states).length;
-    const isZh = getLang() === 'zh';
 
-    overlay.innerHTML = `
+    dialog.innerHTML = `
       <div class="tmx-modal tmx-studio-modal">
         <div class="studio-head">
-          <h3>${isZh ? '✨ Suno AI 参考导出 & 动森伪语音流' : '✨ Suno AI Reference & Animalese Studio'}</h3>
-          <button class="btn-ghost studio-close" id="studio-close">✖</button>
+          <h1 id="tmx-studio-title" class="dialog-title">${t('app.studioTitle')}</h1>
+          <button type="button" class="btn-ghost studio-close" id="studio-close" aria-label="${t('app.studioClose')}" autofocus>✖</button>
         </div>
 
         <div class="studio-block">
           <div class="studio-row">
-            <strong>${isZh ? '1. Suno AI 旋律参考' : '1. Suno AI Melody Reference'}</strong>
+            <strong>${t('app.studioSunoHeading')}</strong>
             <label class="studio-check">
               <input type="checkbox" id="studio-neutral-piano" checked>
-              <span>${isZh ? '钢琴柔化音色 (防8-bit锁定)' : 'Neutral Piano (Avoid 8-bit lock)'}</span>
+              <span>${t('app.studioNeutralPiano')}</span>
             </label>
           </div>
           <div class="studio-meta" id="studio-suno-meta"></div>
           <textarea readonly class="codec-textarea studio-prompt" id="studio-suno-prompt" spellcheck="false"></textarea>
           <div class="studio-actions">
-            <button class="codec-btn btn-ghost" id="studio-copy-prompt">${isZh ? '📋 复制 Prompt' : '📋 Copy Prompt'}</button>
-            <button class="codec-btn btn-accent-small" id="studio-export-wav">${isZh ? '⬇ 导出参考 WAV' : '⬇ Export Ref WAV'}</button>
+            <button type="button" class="codec-btn btn-ghost" id="studio-copy-prompt">${t('app.studioCopyPrompt')}</button>
+            <button type="button" class="codec-btn btn-accent-small" id="studio-export-wav">${t('app.studioExportWav')}</button>
           </div>
         </div>
 
         <div class="studio-block">
           <div class="studio-row">
-            <strong>${isZh ? '2. 动森风伪语音 (Animalese -> TMX_s1)' : '2. Animalese Pseudo-Speech (TMX_s1)'}</strong>
+            <strong>${t('app.studioAnimaleseHeading')}</strong>
             <select class="ctrl-select" id="studio-animalese-preset">
-              <option value="cute_high">${isZh ? '元气高音 (Cute)' : 'Cute High'}</option>
-              <option value="normal">${isZh ? '标准 (Normal)' : 'Normal'}</option>
-              <option value="deep_gruff">${isZh ? '低沉大叔 (Deep)' : 'Deep Gruff'}</option>
-              <option value="robot">${isZh ? '电子机械 (Robot)' : 'Robot'}</option>
+              <option value="cute_high">${t('app.studioPresetCute')}</option>
+              <option value="normal">${t('app.studioPresetNormal')}</option>
+              <option value="deep_gruff">${t('app.studioPresetDeep')}</option>
+              <option value="robot">${t('app.studioPresetRobot')}</option>
             </select>
           </div>
           <input type="text" class="studio-input" id="studio-animalese-text" value="Hello! Welcome to the island village!">
           <div class="studio-actions">
-            <button class="codec-btn btn-ghost" id="studio-play-animalese">${isZh ? '🔊 试听语音' : '🔊 Preview Speech'}</button>
-            <button class="codec-btn btn-ghost" id="studio-copy-animalese">${isZh ? '📋 复制语音 TMX_s1' : '📋 Copy Speech Stream'}</button>
+            <button type="button" class="codec-btn btn-ghost" id="studio-play-animalese">${t('app.studioPreviewSpeech')}</button>
+            <button type="button" class="codec-btn btn-ghost" id="studio-copy-animalese">${t('app.studioCopySpeech')}</button>
           </div>
         </div>
+
+        <p class="studio-status" id="studio-status" role="status" aria-live="polite"></p>
       </div>
     `;
-    document.body.appendChild(overlay);
+    document.body.appendChild(dialog);
+    this._attachLightDismissFallback(dialog);
 
-    const neutralCheck = overlay.querySelector('#studio-neutral-piano') as HTMLInputElement;
-    const metaEl = overlay.querySelector('#studio-suno-meta') as HTMLElement;
-    const promptEl = overlay.querySelector('#studio-suno-prompt') as HTMLTextAreaElement;
-    const presetEl = overlay.querySelector('#studio-animalese-preset') as HTMLSelectElement;
-    const textEl = overlay.querySelector('#studio-animalese-text') as HTMLInputElement;
+    const neutralCheck = dialog.querySelector('#studio-neutral-piano') as HTMLInputElement;
+    const metaEl = dialog.querySelector('#studio-suno-meta') as HTMLElement;
+    const promptEl = dialog.querySelector('#studio-suno-prompt') as HTMLTextAreaElement;
+    const presetEl = dialog.querySelector('#studio-animalese-preset') as HTMLSelectElement;
+    const textEl = dialog.querySelector('#studio-animalese-text') as HTMLInputElement;
+    const statusEl = dialog.querySelector('#studio-status') as HTMLElement;
 
+    const setInlineStatus = (msg: string) => {
+      statusEl.textContent = msg;
+    };
+
+    let currentSpec = buildSunoReferenceSpec(states, { neutralPiano: neutralCheck.checked });
     const refreshSunoSpec = () => {
-      const spec = buildSunoReferenceSpec(states, { neutralPiano: neutralCheck.checked });
-      metaEl.textContent = `${spec.bpm} BPM · ${spec.keyLabel} · ${spec.scaleLabel} · ${spec.phraseDurationSeconds}s×${spec.repeatCycles}=${spec.targetDurationSeconds}s · TMX_s1 ${spec.streamByteLength}B (HEX ${hexLen}B)`;
-      promptEl.value = `${spec.sunoPrompt}\n\n${spec.structureTag}`;
-      return spec;
+      currentSpec = buildSunoReferenceSpec(states, { neutralPiano: neutralCheck.checked });
+      metaEl.textContent = `${currentSpec.bpm} BPM · ${currentSpec.keyLabel} · ${currentSpec.scaleLabel} · ${currentSpec.phraseDurationSeconds}s×${currentSpec.repeatCycles}=${currentSpec.targetDurationSeconds}s · TMX_s1 ${currentSpec.streamByteLength}B (HEX ${hexLen}B)`;
+      promptEl.value = `${currentSpec.sunoPrompt}\n\n${currentSpec.structureTag}`;
+      return currentSpec;
     };
     refreshSunoSpec();
     neutralCheck.addEventListener('change', refreshSunoSpec);
 
     let previewAudio: HTMLAudioElement | null = null;
-    const closeModal = () => {
-      previewAudio?.pause();
-      previewAudio = null;
-      close();
+    let previewUrl: string | null = null;
+    const releasePreview = () => {
+      if (previewAudio) {
+        previewAudio.pause();
+        previewAudio.onended = null;
+        previewAudio.onerror = null;
+        previewAudio = null;
+      }
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+        previewUrl = null;
+      }
     };
 
-    overlay.querySelector('#studio-close')?.addEventListener('click', closeModal);
-    overlay.addEventListener('click', (ev) => { if (ev.target === overlay) closeModal(); });
+    dialog.addEventListener('close', () => {
+      dialog.returnValue = '';
+      releasePreview();
+      remove();
+    }, { once: true });
 
-    overlay.querySelector('#studio-copy-prompt')?.addEventListener('click', async () => {
+    dialog.querySelector('#studio-close')?.addEventListener('click', () => {
+      if (typeof dialog.close === 'function') dialog.close();
+      else { releasePreview(); remove(); }
+    });
+
+    dialog.querySelector('#studio-copy-prompt')?.addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(promptEl.value);
-        this._showToast(isZh ? '✓ Suno Prompt 已复制' : '✓ Suno Prompt copied');
+        setInlineStatus(t('app.studioPromptCopied'));
       } catch {
         promptEl.select();
-        this._showToast(t('app.codecCopyFailed'));
+        setInlineStatus(t('app.codecCopyFailed'));
       }
     });
 
-    overlay.querySelector('#studio-export-wav')?.addEventListener('click', () => {
+    dialog.querySelector('#studio-export-wav')?.addEventListener('click', () => {
+      if (currentSpec.noteCount === 0) {
+        setInlineStatus(t('app.studioEmptyWarn'));
+        return;
+      }
       const { wavBytes, spec } = exportSunoReferenceWav(states, { neutralPiano: neutralCheck.checked });
       const blob = new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
       const url = URL.createObjectURL(blob);
@@ -704,10 +773,11 @@ export class App {
       a.download = `tonematrix-suno-ref-${spec.bpm}bpm.wav`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 5000);
-      this._showToast(isZh ? `✓ 已导出参考音频 (${spec.targetDurationSeconds}s)` : `✓ Exported Ref WAV (${spec.targetDurationSeconds}s)`);
+      setInlineStatus(t('app.studioExportedWav').replace('{sec}', String(spec.targetDurationSeconds)));
     });
 
-    overlay.querySelector('#studio-play-animalese')?.addEventListener('click', () => {
+    dialog.querySelector('#studio-play-animalese')?.addEventListener('click', () => {
+      releasePreview();
       const text = textEl.value.trim() || 'Hello!';
       const compiled = compileAnimaleseToTmxStream(text, { preset: presetEl.value as AnimaleseVoicePreset });
       const mixer = new StreamMixer({ sampleRate: 44100, maxVoices: 16 });
@@ -716,25 +786,29 @@ export class App {
         { durationSeconds: compiled.durationSeconds + 0.15, normalize: true },
       );
       const wavBytes = encodeWav(left, right, 44100);
-      const url = URL.createObjectURL(new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' }));
-      previewAudio?.pause();
-      previewAudio = new Audio(url);
-      previewAudio.onended = () => URL.revokeObjectURL(url);
-      previewAudio.play().catch(console.error);
+      previewUrl = URL.createObjectURL(new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' }));
+      previewAudio = new Audio(previewUrl);
+      previewAudio.onended = releasePreview;
+      previewAudio.onerror = releasePreview;
+      previewAudio.play().catch(releasePreview);
     });
 
-    overlay.querySelector('#studio-copy-animalese')?.addEventListener('click', async () => {
+    dialog.querySelector('#studio-copy-animalese')?.addEventListener('click', async () => {
       const text = textEl.value.trim() || 'Hello!';
       const compiled = compileAnimaleseToTmxStream(text, { preset: presetEl.value as AnimaleseVoicePreset });
       try {
         await navigator.clipboard.writeText(compiled.streamCode);
-        this._showToast(isZh
-          ? `✓ 已复制动森语音 TMX_s1 (${compiled.bytes.byteLength}B / ${compiled.syllableCount}音节)`
-          : `✓ Copied Animalese TMX_s1 (${compiled.bytes.byteLength}B / ${compiled.syllableCount} syllables)`);
+        setInlineStatus(
+          t('app.studioSpeechCopied')
+            .replace('{bytes}', String(compiled.bytes.byteLength))
+            .replace('{syllables}', String(compiled.syllableCount)),
+        );
       } catch {
-        this._showToast(t('app.codecCopyFailed'));
+        setInlineStatus(t('app.codecCopyFailed'));
       }
     });
+
+    this._openModalDialog(dialog);
   }
 
   private async _initShowcase(parent: HTMLElement): Promise<void> {
@@ -1067,7 +1141,10 @@ export class App {
     const walineTitle = this.root.querySelector('.waline-title');
     if (walineTitle) walineTitle.textContent = t('app.walineTitle');
 
+    const pinBtn = this.root.querySelector('#btn-pin-scroll') as HTMLElement;
+    if (pinBtn) pinBtn.title = t('app.pinScrollTitle');
 
+    if (this._toastRegion) this._toastRegion.setAttribute('aria-label', t('app.notificationsLabel'));
 
     // Reload description
     this._loadDescription();
@@ -1146,6 +1223,26 @@ export class App {
   private _bindGlobalEvents(): void {
     window.addEventListener('resize', () => {
       this.panels.forEach(p => p.resize());
+    }, { signal: this._lifetime.signal });
+
+    this.root.addEventListener('app:toast', (e) => {
+      const message = (e as CustomEvent<{ message?: string }>).detail?.message;
+      if (typeof message === 'string' && message) this._showToast(message);
+    }, { signal: this._lifetime.signal });
+
+    // Global Space shortcut for Play/Stop (yields to inputs, buttons, open dialogs, and keyboard step-recording)
+    window.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.code !== 'Space' && e.key !== ' ') return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+      if (document.querySelector?.('dialog[open]')) return;
+      const active = document.activeElement as HTMLElement | null;
+      if (active && (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(active.tagName) || active.isContentEditable)) return;
+      for (const panel of this.panels.values()) {
+        if (panel.isKbRecActive) return;
+      }
+      e.preventDefault();
+      if (appStore.isPlaying) playbackController.stop();
+      else void playbackController.start();
     }, { signal: this._lifetime.signal });
 
 
@@ -1275,16 +1372,94 @@ export class App {
 
   private _showToast(msg: string): void {
     if (this._destroyed) return;
+    if (document.querySelector?.('dialog[open]')) return;
+
+    // Announce message to assistive technologies via ariaNotify() with live-region fallback
+    const docWithNotify = document as Document & { ariaNotify?: (text: string) => void };
+    if (typeof docWithNotify.ariaNotify === 'function') {
+      docWithNotify.ariaNotify(msg);
+    } else if (this._toastLive) {
+      this._toastLive.textContent = '';
+      requestAnimationFrame(() => {
+        if (!this._destroyed && this._toastLive) this._toastLive.textContent = msg;
+      });
+    }
+
+    const toastId = `tmx-toast-${++this._toastSeq}`;
     const toast = document.createElement('div');
+    toast.id = toastId;
     toast.className = 'toast';
-    toast.textContent = msg;
-    document.body.appendChild(toast);
+    const hasPopover = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+    if (hasPopover) toast.setAttribute('popover', 'manual');
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'toast-text';
+    textSpan.textContent = msg;
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'toast-close';
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', t('app.dismissNotification'));
+    if (hasPopover) {
+      closeBtn.setAttribute('popovertarget', toastId);
+      closeBtn.setAttribute('popovertargetaction', 'hide');
+    }
+
+    toast.append(textSpan, closeBtn);
+
+    const container = this._toastRegion ?? document.body;
+    container.appendChild(toast);
     const remove = this._ownTransient(toast);
-    requestAnimationFrame(() => toast.classList.add('toast--visible'));
-    setTimeout(() => {
+
+    let dismissed = false;
+    let dismissTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearTimer = () => {
+      if (dismissTimer !== null) {
+        clearTimeout(dismissTimer);
+        dismissTimer = null;
+      }
+    };
+    const cleanup = () => {
+      if (dismissed) return;
+      dismissed = true;
+      clearTimer();
+      const wasFocused = toast.contains(document.activeElement);
+      if (hasPopover && typeof (toast as HTMLElement & { hidePopover?: () => void }).hidePopover === 'function') {
+        try { (toast as HTMLElement & { hidePopover: () => void }).hidePopover(); } catch { /* already hidden */ }
+      }
       toast.classList.remove('toast--visible');
-      setTimeout(remove, 400);
-    }, 2500);
+      setTimeout(() => {
+        remove();
+        if (wasFocused) {
+          const nextClose = this._toastRegion?.querySelector<HTMLButtonElement>('.toast-close');
+          nextClose?.focus();
+        }
+      }, 260);
+    };
+
+    const scheduleDismiss = () => {
+      clearTimer();
+      dismissTimer = setTimeout(() => {
+        if (toast.contains(document.activeElement)) return;
+        cleanup();
+      }, 2800);
+    };
+
+    closeBtn.addEventListener('click', cleanup);
+    toast.addEventListener('toggle', (ev) => {
+      if ((ev as ToggleEvent).newState === 'closed') cleanup();
+    });
+    toast.addEventListener('focusin', clearTimer);
+    toast.addEventListener('focusout', () => {
+      if (!dismissed && !toast.contains(document.activeElement)) scheduleDismiss();
+    });
+
+    if (hasPopover && typeof (toast as HTMLElement & { showPopover?: () => void }).showPopover === 'function') {
+      try { (toast as HTMLElement & { showPopover: () => void }).showPopover(); } catch { /* fallback below */ }
+    }
+    requestAnimationFrame(() => toast.classList.add('toast--visible'));
+    scheduleDismiss();
   }
 
   private _ownTransient(element: HTMLElement): () => void {

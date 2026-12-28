@@ -41,15 +41,16 @@ export function compileAnimaleseToTmxStream(
   const preset = VOICE_PRESETS[options?.preset ?? 'cute_high'] ?? VOICE_PRESETS.cute_high;
   const baseHz = Math.max(90, Math.min(1100, options?.basePitchHz ?? preset.pitchHz));
   const speed = Math.max(0.5, Math.min(2.2, options?.speed ?? 1.0));
-  const ch = options?.ch ?? 10;
+  const ch = Math.max(0, Math.min(15, Math.round(options?.ch ?? 10)));
 
   const writer = new TmxStreamWriter({ loop: false, ticksPerSec });
   const baseTicks = Math.max(4, Math.round(((preset.syllableMs / speed) / 1000) * ticksPerSec));
   const chars = Array.from(clean);
 
-  const estTotalTicks = chars.length * (baseTicks + 2);
+  // Conservative upper bound covering punctuation pauses (up to 2.1x baseTicks) so BGM stays ducked until trailing restore
+  const estTotalTicks = chars.length * Math.ceil(baseTicks * 2.2) + 20;
   if (options?.duckBgmMask) {
-    writer.duck(options.duckBgmMask, 0.35, Math.min(60000, estTotalTicks + 20));
+    writer.duck(options.duckBgmMask, 0.35, Math.min(60000, estTotalTicks));
   }
 
   let syllableCount = 0;

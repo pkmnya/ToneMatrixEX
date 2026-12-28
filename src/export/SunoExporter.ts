@@ -49,8 +49,11 @@ function mapWaveForSuno(wave: WaveType, neutralPiano: boolean): WaveType {
   return wave;
 }
 
-function mapFxForSuno(fx: FxType, neutralPiano: boolean): FxType {
+function mapFxForSuno(fx: FxType, wave: WaveType, neutralPiano: boolean): FxType {
   if (!neutralPiano) return fx;
+  if (wave === 'drum' || wave === 'noise') {
+    return fx === 'drop' || fx === 'rise' ? 'none' : fx;
+  }
   if (fx === 'drop' || fx === 'rise' || fx === 'punch') return 'sustain';
   return fx;
 }
@@ -63,7 +66,7 @@ export function prepareSunoCompartments(
     config: {
       ...comp.config,
       waveType: mapWaveForSuno(comp.config.waveType, neutralPiano),
-      fxType: mapFxForSuno(comp.config.fxType, neutralPiano),
+      fxType: mapFxForSuno(comp.config.fxType, comp.config.waveType, neutralPiano),
     },
     grid: comp.grid.map(col => [...col]),
     sharps: comp.sharps ? comp.sharps.map(col => [...col]) : undefined,
@@ -100,7 +103,7 @@ function detectKeyAndStats(compartments: readonly CompartmentState[]): {
   for (const block of blocks) {
     let blockDur = 0;
     for (const comp of block.items) {
-      const dur = comp.config.width * (15 / Math.max(40, Math.min(240, comp.config.bpm)));
+      const dur = comp.config.width * (15 / Math.max(30, Math.min(400, comp.config.bpm)));
       if (dur > blockDur) blockDur = dur;
     }
     phraseDurationSeconds += blockDur;
@@ -108,6 +111,7 @@ function detectKeyAndStats(compartments: readonly CompartmentState[]): {
 
   const pcWeights = new Float64Array(12);
   let noteCount = 0;
+  let melodicNoteCount = 0;
   let hasDrums = false;
   let hasBassRegister = false;
   let hasSharps = false;
@@ -128,6 +132,7 @@ function detectKeyAndStats(compartments: readonly CompartmentState[]): {
         compNotes++;
         noteCount++;
         if (isPerc) continue;
+        melodicNoteCount++;
         const sharp = !!comp.sharps?.[x]?.[y];
         if (sharp) hasSharps = true;
         const midi = rowToMidi(comp.config.noteRange, y, {
@@ -170,24 +175,35 @@ function detectKeyAndStats(compartments: readonly CompartmentState[]): {
     }
   }
 
-  // Fallback cleanly to configured transpose root when few notes are present
-  const rootName = noteCount < 3
+  // Fallback cleanly to configured transpose root when few melodic notes are present
+  const rootName = melodicNoteCount < 3
     ? KEY_NAMES[((dominantTranspose % 12) + 12) % 12]
     : (bestMinorScore > bestMajorScore * 1.08 ? KEY_NAMES[bestMinorRoot] : KEY_NAMES[rootPc]);
-  const modeWord = noteCount >= 3 && bestMinorScore > bestMajorScore * 1.08 ? 'minor' : 'major';
+  const modeWord = melodicNoteCount >= 3 && bestMinorScore > bestMajorScore * 1.08 ? 'minor' : 'major';
   const keyLabel = `${rootName} ${modeWord}`;
 
-  const rangeSet = new Set(active.map(c => c.config.fullChromatic ? 'chromatic-32' : c.config.noteRange));
-  const scaleLabel = rangeSet.has('chromatic-32')
-    ? 'Full Chromatic (C4..G6)'
-    : rangeSet.has('chromatic')
-      ? 'Chromatic Bass + Diatonic Lead'
-      : rangeSet.has('diatonic')
-        ? 'Diatonic'
-        : 'Pentatonic';
-
-  // Suppress unused import lint while keeping helper handy if note range readout changes
-  void midiToNoteName;
+  const fullChromComp = active.find(c => c.config.noteRange === 'chromatic' && c.config.fullChromatic);
+  const rangeSet = new Set(active.map(c => (c.config.noteRange === 'chromatic' && c.config.fullChromatic) ? 'chromatic-32' : c.config.noteRange));
+  let scaleLabel: string;
+  if (fullChromComp) {
+    const loMidi = rowToMidi('chromatic', NOTE_RANGE_ROWS.chromatic - 1, {
+      transpose: fullChromComp.config.transpose,
+      octaveOffset: fullChromComp.config.octaveOffset,
+      fullChromatic: true,
+    });
+    const hiMidi = rowToMidi('chromatic', 0, {
+      transpose: fullChromComp.config.transpose,
+      octaveOffset: fullChromComp.config.octaveOffset,
+      fullChromatic: true,
+    });
+    scaleLabel = `Full Chromatic (${midiToNoteName(loMidi)}..${midiToNoteName(hiMidi)})`;
+  } else if (rangeSet.has('chromatic')) {
+    scaleLabel = 'Chromatic Bass + Diatonic Lead';
+  } else if (rangeSet.has('diatonic')) {
+    scaleLabel = 'Diatonic';
+  } else {
+    scaleLabel = 'Pentatonic';
+  }
 
   return {
     bpm,
@@ -201,10 +217,10 @@ function detectKeyAndStats(compartments: readonly CompartmentState[]): {
   };
 }
 
-export function buildSunoReferenceSpec(
+function buildSunoReferenceInternal(
   compartments: readonly CompartmentState[],
   options?: SunoExportOptions,
-): SunoReferenceSpec {
+): { spec: SunoReferenceSpec; compiled: ReturnType<typeof compileProjectToTmxStream> } {
   const neutralPiano = options?.neutralPiano ?? true;
   const prepared = prepareSunoCompartments(compartments, neutralPiano);
   const stats = detectKeyAndStats(prepared);
@@ -242,7 +258,7 @@ export function buildSunoReferenceSpec(
   const structureTag = `[Intro: 4-bar motif]\n[Main Theme: ${stats.bpm} BPM, ${stats.keyLabel}, preserve exact melody & chord cadence]`;
   const sunoPrompt = `${genre}, ${stats.bpm} BPM, Key of ${stats.keyLabel}, ${mood}, ${timbreNote}, ${rhythmNote}${bassNote}${accidentalNote}, clean production, preserve reference melody and harmonic progression`;
 
-  return {
+  const spec: SunoReferenceSpec = {
     bpm: stats.bpm,
     keyLabel: stats.keyLabel,
     scaleLabel: stats.scaleLabel,
@@ -256,16 +272,22 @@ export function buildSunoReferenceSpec(
     streamCode: compiled.streamCode,
     streamByteLength: compiled.bytes.byteLength,
   };
+
+  return { spec, compiled };
+}
+
+export function buildSunoReferenceSpec(
+  compartments: readonly CompartmentState[],
+  options?: SunoExportOptions,
+): SunoReferenceSpec {
+  return buildSunoReferenceInternal(compartments, options).spec;
 }
 
 export function exportSunoReferenceWav(
   compartments: readonly CompartmentState[],
   options?: SunoExportOptions,
 ): { wavBytes: Uint8Array; spec: SunoReferenceSpec; stats: StreamRenderStats } {
-  const neutralPiano = options?.neutralPiano ?? true;
-  const prepared = prepareSunoCompartments(compartments, neutralPiano);
-  const spec = buildSunoReferenceSpec(compartments, options);
-  const compiled = compileProjectToTmxStream(prepared, { loop: spec.repeatCycles > 1 });
+  const { spec, compiled } = buildSunoReferenceInternal(compartments, options);
 
   const sampleRate = options?.sampleRate ?? 44100;
   const mixer = new StreamMixer({ sampleRate, maxVoices: 32 });

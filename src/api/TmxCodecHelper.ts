@@ -11,20 +11,30 @@ export interface CompiledCompartment {
   state: CompartmentState;
   startSeconds: number;
   loopCount: number;
-  customHits: Map<number, Array<{ freq: number; durationSteps: number }>>;
+  customHits: Map<number, Array<{ freq: number; durationSteps: number; row: number }>>;
 }
 
 export function getAudioCapabilities() {
   return {
+    tmxVersion: 'TMX_v5',
+    supportedTmxVersions: ['TMX_v3', 'TMX_v4', 'TMX_v5'],
+    streamProtocol: 'TMX_s1',
     waveTypes: ['sine', 'sawtooth', 'square', 'triangle', 'piano', 'musicbox', 'noise', 'drum'] as WaveType[],
     fxTypes: ['none', 'sustain', 'pingpong', 'chorus', 'phaser', 'tremolo', 'punch', 'drop', 'rise'] as FxType[],
     noteRanges: {
       pentatonic: { rows: 16, notes: 'C4..C7 pentatonic (no semitones; always consonant)' },
       diatonic: { rows: 24, notes: 'C4..E7 C-major diatonic' },
-      chromatic: { rows: 32, notes: 'C3..D#4 chromatic bass + E4..F6 diatonic treble' },
+      chromatic: { rows: 32, notes: 'C3..D#4 chromatic bass + E4..F6 diatonic treble (or C4..G6 with fullChromatic: true)' },
+    },
+    scaleExtensions: {
+      transpose: { min: -12, max: 12 },
+      octaveOffset: { min: -2, max: 2 },
+      fullChromatic: true,
+      cellSharps: true,
     },
     mixModes: ['relay', 'layer'],
     formats: ['wav', 'mp3'],
+    animalesePresets: ['cute_high', 'normal', 'deep_gruff', 'robot'],
     sfxPresets: Object.fromEntries(
       Object.entries(SFX_PRESETS).map(([name, def]) => [name, { description: def.description, layers: def.layers.length }])
     ),
@@ -73,7 +83,7 @@ export function compileBgmCompartments(
     if (!Number.isFinite(volume) || volume < 0 || volume > 1.5) throw new Error(`Volume out of range (0..1.5): ${volume}`);
 
     const rows = NOTE_RANGE_ROWS[noteRange];
-    let inferredWidth = raw.width ?? 16;
+    let inferredWidth = raw.width ?? (Array.isArray(raw.grid) && raw.grid.length > 0 ? raw.grid.length : 16);
     if (!raw.width && raw.notes?.length) {
       const maxStep = Math.max(...raw.notes.map(n => Math.max(0, Math.floor(n.step)) + Math.max(1, Math.floor(n.durationSteps ?? 1)) - 1));
       inferredWidth = Math.max(16, Math.ceil((maxStep + 1) / 4) * 4);
@@ -86,18 +96,33 @@ export function compileBgmCompartments(
       throw new Error(`Total cells (${totalCells}) exceed PROJECT_LIMITS.maxCells (${PROJECT_LIMITS.maxCells})`);
     }
 
-    const grid: boolean[][] = raw.grid
-      ? raw.grid.map(col => col.slice(0, rows))
-      : Array.from({ length: width }, () => Array<boolean>(rows).fill(false));
-    const sharps: boolean[][] = Array.from({ length: width }, () => Array<boolean>(rows).fill(false));
+    if (raw.grid !== undefined && !Array.isArray(raw.grid)) {
+      throw new Error(`Compartment #${idx + 1}: grid must be a 2D boolean array`);
+    }
+    if (raw.sharps !== undefined && !Array.isArray(raw.sharps)) {
+      throw new Error(`Compartment #${idx + 1}: sharps must be a 2D boolean array`);
+    }
+
+    const grid: boolean[][] = Array.from({ length: width }, (_, colIdx) => {
+      const srcCol = raw.grid?.[colIdx];
+      return Array.from({ length: rows }, (__, rowIdx) => Boolean(srcCol?.[rowIdx]));
+    });
     let anySharps = false;
+    const sharps: boolean[][] = Array.from({ length: width }, (_, colIdx) => {
+      const srcCol = raw.sharps?.[colIdx];
+      return Array.from({ length: rows }, (__, rowIdx) => {
+        const activeSharp = Boolean(grid[colIdx][rowIdx] && srcCol?.[rowIdx]);
+        if (activeSharp) anySharps = true;
+        return activeSharp;
+      });
+    });
 
     const transpose = raw.transpose !== undefined ? Math.max(-12, Math.min(12, Math.round(raw.transpose))) : 0;
     const octaveOffset = raw.octaveOffset !== undefined ? Math.max(-2, Math.min(2, Math.round(raw.octaveOffset))) : 0;
     const fullChromatic = Boolean(raw.fullChromatic) && noteRange === 'chromatic';
     const scaleOpts: ScaleOptions = { transpose, octaveOffset, fullChromatic };
 
-    const customHits = new Map<number, Array<{ freq: number; durationSteps: number }>>();
+    const customHits = new Map<number, Array<{ freq: number; durationSteps: number; row: number }>>();
     const freePitch = Boolean(raw.freePitch);
 
     if (raw.notes?.length) {
@@ -115,7 +140,7 @@ export function compileBgmCompartments(
             grid[step][r] = true;
             if (durationSteps > 1) {
               const hits = customHits.get(step) ?? [];
-              hits.push({ freq: rowToFrequency(noteRange, r, scaleOpts), durationSteps });
+              hits.push({ freq: rowToFrequency(noteRange, r, scaleOpts), durationSteps, row: r });
               customHits.set(step, hits);
             }
           }
@@ -134,7 +159,7 @@ export function compileBgmCompartments(
           }
           if (freePitch || durationSteps > 1) {
             const hits = customHits.get(step) ?? [];
-            hits.push({ freq: mapped.frequency, durationSteps });
+            hits.push({ freq: mapped.frequency, durationSteps, row: mapped.row });
             customHits.set(step, hits);
           }
         }

@@ -533,12 +533,30 @@ html, body {
   border-color: var(--accent);
 }
 
-.tmx-modal-overlay {
-  position: fixed;
-  top: 0; left: 0; right: 0; bottom: 0;
-  background: rgba(0,0,0,0.6);
+/* Native modal <dialog> styling & scroll containment */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog::backdrop {
+  background: rgba(0, 0, 0, 0.62);
   backdrop-filter: blur(4px);
-  z-index: 1000;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+dialog.tmx-dialog {
+  border: none;
+  padding: 0;
+  margin: auto;
+  background: transparent;
+  color: inherit;
+  max-width: min(92vw, 500px);
+  width: 92vw;
+  overflow: visible;
+}
+dialog.tmx-studio-dialog {
+  max-width: min(92vw, 580px);
+}
+dialog.tmx-dialog[open] {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -548,12 +566,49 @@ html, body {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 20px;
-  width: 90%;
-  max-width: 480px;
+  width: 100%;
+  max-height: 86vh;
+  overflow-y: auto;
   box-shadow: var(--shadow-panel);
 }
+.dialog-title {
+  margin: 0 0 10px 0;
+  color: var(--text-primary);
+  font-size: 16px;
+  font-weight: 600;
+}
+.dialog-desc {
+  color: var(--text-secondary);
+  margin: 0 0 12px 0;
+  font-size: 13px;
+}
+.dialog-code-preview {
+  height: 120px;
+  margin-bottom: 16px;
+  font-size: 11px;
+  width: 100%;
+  border-color: var(--border);
+  background: rgba(0, 0, 0, 0.2);
+  color: var(--text-muted);
+  border-radius: 4px;
+  padding: 8px;
+}
+.dialog-actions {
+  display: flex;
+  gap: 12px;
+  justify-content: flex-end;
+}
+.dialog-btn-cancel {
+  padding: 6px 16px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+.dialog-btn-confirm {
+  padding: 6px 16px;
+  font-size: 13px;
+}
 .tmx-studio-modal {
-  max-width: 560px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -563,9 +618,15 @@ html, body {
   align-items: center;
   justify-content: space-between;
 }
-.studio-head h3 {
+.studio-head .dialog-title {
+  margin: 0;
   font-size: 15px;
-  color: var(--text-primary);
+}
+.studio-status {
+  min-height: 18px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--accent);
 }
 .studio-close {
   border: none;
@@ -959,29 +1020,95 @@ html, body {
 }
 
 /* ============================================================
-   Toast notifications
+   Toast notifications & SR-only live region
    ============================================================ */
-.toast {
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.toast-region {
   position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, calc(-50% + 20px));
+  inset: auto 0 1.25rem 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  pointer-events: none;
+  z-index: 9999;
+  padding: 0 0.75rem;
+}
+.toast {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
   background: var(--bg-elevated);
   color: var(--text-primary);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 10px 20px;
-  font-size: 13px;
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  line-height: 1.4;
   font-weight: 500;
+  max-width: min(92vw, 32rem);
+  overflow-wrap: anywhere;
   box-shadow: var(--shadow-panel), var(--shadow-glow);
   opacity: 0;
-  transition: all 0.3s ease;
+  transform: translateY(12px);
+  transition: opacity 0.25s ease, transform 0.25s ease, display 0.25s ease, overlay 0.25s ease;
+  transition-behavior: allow-discrete;
+  pointer-events: auto;
+}
+.toast[popover] {
+  position: fixed;
+  inset: auto auto 1.25rem 50%;
+  margin: 0;
+  transform: translate(-50%, 12px);
+}
+.toast[popover].toast--visible {
+  transform: translate(-50%, 0);
+}
+body > .toast:not([popover]) {
+  position: fixed;
+  bottom: 1.25rem;
+  left: 50%;
+  transform: translate(-50%, 12px);
   z-index: 9999;
-  pointer-events: none;
+}
+body > .toast:not([popover]).toast--visible {
+  transform: translate(-50%, 0);
 }
 .toast--visible {
   opacity: 1;
-  transform: translate(-50%, -50%);
+  transform: translateY(0);
+}
+.toast-close {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 1rem;
+  line-height: 1;
+  padding: 0.125rem 0.25rem;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+.toast-close:hover,
+.toast-close:focus-visible {
+  color: var(--text-primary);
+  outline: 1px solid var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  .toast,
+  .toast[popover] {
+    transition: none;
+  }
 }
 
 /* ============================================================
